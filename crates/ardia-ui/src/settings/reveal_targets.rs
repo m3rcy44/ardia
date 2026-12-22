@@ -41,8 +41,15 @@ pub fn enabler(when: When, settings: &Settings, system: &System) -> Option<&'sta
         When::NewTabCommandBar if settings.new_tab_opens() != NewTabOpens::CommandBar => {
             "appearance.newTabOpens"
         }
-        When::CompactNewTabCommandBar if settings.new_tab_opens() != NewTabOpens::CommandBar => {
+        When::ExpandedNewTabCommandBar | When::CompactNewTabCommandBar
+            if settings.new_tab_opens() != NewTabOpens::CommandBar =>
+        {
             "appearance.newTabOpens"
+        }
+        When::ExpandedNewTabCommandBar
+            if settings.new_tab_command_bar != NewTabCommandBar::Expanded =>
+        {
+            "appearance.newTabCommandBar"
         }
         When::CompactNewTabCommandBar
             if settings.new_tab_command_bar != NewTabCommandBar::Compact =>

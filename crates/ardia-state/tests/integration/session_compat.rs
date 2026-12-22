@@ -59,6 +59,7 @@ fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Valu
     out["version"] = json!(WRITTEN_SESSION_VERSION);
     if let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut) {
         for (key, value) in [
+            ("commandBarFrequentlyVisited", json!(false)),
             ("pipCaptionSize", json!(100)),
             ("pipCaptionOpacity", json!(76)),
             ("pipCaptionWeight", json!("medium")),

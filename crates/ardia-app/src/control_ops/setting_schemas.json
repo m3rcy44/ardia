@@ -1513,20 +1513,23 @@
   "synced": true
  },
  {
+  "key": "commandBarFrequentlyVisited",
+  "schema": {
+   "type": "boolean",
+   "description": "Show frequently visited sites before typing in the expanded new tab command bar."
+  },
+  "default": false,
+  "writable": false,
+  "why": "commandBarFrequentlyVisited is set with Settings → Appearance → New tabs",
+  "synced": false
+ },
+ {
   "key": "commandBarStart",
   "schema": {
    "type": "object",
    "description": "What a new tab's command bar (⌘T) lists before you type.",
    "additionalProperties": false,
    "properties": {
-    "source": {
-     "type": "string",
-     "enum": [
-      "openTabs",
-      "frequentlyVisited"
-     ],
-     "description": "Expanded starts with open tabs by default. Frequently visited sites use profile history when available."
-    },
     "openTabs": {
      "type": "object",
      "additionalProperties": false,

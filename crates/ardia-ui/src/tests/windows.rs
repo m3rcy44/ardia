@@ -759,10 +759,21 @@ fn compact_new_tab_is_configurable_entirely_from_appearance(cx: &mut TestAppCont
     assert_eq!(compact_picture.size.height, expanded_picture.size.height);
     assert!((compact_panel.center().x - compact_picture.center().x).abs() <= px(0.5));
     assert!((compact_panel.center().y - compact_picture.center().y).abs() <= px(0.5));
+    assert!(!settings.cfg().command_bar_frequently_visited);
+    settings.reveal("appearance.commandBarFrequentlyVisited");
+    settings.click("toggle:commandBarFrequentlyVisited");
+    assert!(settings.cfg().shows_frequent_pages());
+    settings.click("toggle:commandBarFrequentlyVisited");
+    assert!(!settings.cfg().shows_frequent_pages());
     settings.click("card:appearance.newTabCommandBar:compact");
     assert_eq!(
         settings.cfg().new_tab_command_bar,
         ardia_state::settings::NewTabCommandBar::Compact,
+    );
+    assert!(
+        settings
+            .bounds("toggle:commandBarFrequentlyVisited")
+            .is_none()
     );
     assert!(settings.bounds("toggle:commandBarShowPinned").is_some());
     settings.reveal("appearance.commandBarShowPinned");

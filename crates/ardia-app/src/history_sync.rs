@@ -493,6 +493,16 @@ impl AppCoordinator {
 
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
+        let rank_visits = state.settings.shows_frequent_pages();
+        {
+            let mut bridge = self.bridge.lock();
+            if rank_visits && !bridge.ranking_frequent_pages {
+                bridge
+                    .history_loaded
+                    .retain(|_, load| matches!(load, HistoryLoadState::Carrying { .. }));
+            }
+            bridge.ranking_frequent_pages = rank_visits;
+        }
         for profile in state.profile_order.iter() {
             if profile.is_incognito() || self.engine_profile(profile).is_none() {
                 continue;
@@ -507,13 +517,6 @@ impl AppCoordinator {
                 continue;
             };
             let expected = state.history_of(profile).cloned();
-            let rank_visits = state.settings.command_bar_history
-                && state
-                    .settings
-                    .command_bar_start
-                    .get("source")
-                    .and_then(Value::as_str)
-                    == Some("frequentlyVisited");
             let watch = Services::new(engine.as_ref(), &profile_dir)
                 .history()
                 .watch();

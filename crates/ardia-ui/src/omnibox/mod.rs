@@ -2185,8 +2185,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(start_urls(&state, &window), tabs);
-        Arc::make_mut(&mut state.settings).command_bar_start =
-            serde_json::json!({"source": "frequentlyVisited"});
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.new_tab_opens = ardia_state::settings::NewTabOpens::CommandBar;
+        settings.command_bar_frequently_visited = true;
         assert_eq!(
             start_urls(&state, &window),
             ["https://www.site.test/b", "https://one.com"]
@@ -2214,12 +2215,7 @@ mod tests {
 
         let browser = Browser::open(cx);
         setting(&browser, cx, "newTabOpens", "commandBar");
-        setting(
-            &browser,
-            cx,
-            "commandBarStart",
-            serde_json::json!({"source": "frequentlyVisited"}),
-        );
+        setting(&browser, cx, "commandBarFrequentlyVisited", true);
         let profile = browser.profile();
         let saved = "https://saved.test/docs";
         browser.act(
@@ -2260,12 +2256,7 @@ mod tests {
 
         let browser = Browser::open(cx);
         setting(&browser, cx, "newTabOpens", "commandBar");
-        setting(
-            &browser,
-            cx,
-            "commandBarStart",
-            serde_json::json!({"source": "frequentlyVisited"}),
-        );
+        setting(&browser, cx, "commandBarFrequentlyVisited", true);
         let profile = browser.profile();
         let url = "https://frequent.test/docs";
         browser.act(

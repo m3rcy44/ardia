@@ -127,7 +127,8 @@ pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
-const LOCAL_ONLY_KEYS: [&str; 20] = [
+const LOCAL_ONLY_KEYS: [&str; 21] = [
+    "commandBarFrequentlyVisited",
     "cliControl",
     "cliPrivateWindows",
     "cliRemoteControl",
@@ -274,9 +275,6 @@ fn command_bar_start(v: &Value) -> bool {
         return false;
     };
     fields.iter().all(|(key, value)| {
-        if key == "source" {
-            return matches!(value.as_str(), Some("openTabs" | "frequentlyVisited"));
-        }
         key == "openTabs"
             && value.as_object().is_some_and(|tabs| {
                 tabs.iter().all(|(k, v)| match k.as_str() {
@@ -508,6 +506,7 @@ settings! {
     drag_window_from_any_site: "dragWindowFromAnySite" => bool = false, any, true;
     sliding_tab_highlight: "slidingTabHighlight" => bool = true, any, true;
     command_bar_placement: "commandBarPlacement" => CommandBarPlacement = CommandBarPlacement::Field, any, true;
+    command_bar_frequently_visited: "commandBarFrequentlyVisited" => bool = false, any, false;
     command_bar_start: "commandBarStart" => Value = empty_object(), command_bar_start, false;
     new_tab_command_bar: "newTabCommandBar" => NewTabCommandBar = NewTabCommandBar::Expanded, any, true;
     command_bar_show_pinned: "commandBarShowPinned" => Option<bool> = None, any, true;
@@ -614,6 +613,14 @@ impl Settings {
             return settings;
         };
         for (key, value) in fields {
+            if key == "commandBarStart" && value.get("source").is_some() {
+                let mut start = value.clone();
+                if let Some(fields) = start.as_object_mut() {
+                    fields.remove("source");
+                }
+                let _ = settings.set_one(key, &start);
+                continue;
+            }
             match settings.set_one(key, value) {
                 Ok(()) | Err(SettingError::Invalid(_)) => {}
                 Err(SettingError::Unknown(_)) => {
@@ -738,6 +745,13 @@ impl Settings {
         }
     }
 
+    pub fn shows_frequent_pages(&self) -> bool {
+        self.command_bar_frequently_visited
+            && self.command_bar_history
+            && self.new_tab_opens() == NewTabOpens::CommandBar
+            && self.new_tab_command_bar == NewTabCommandBar::Expanded
+    }
+
     pub fn command_bar_shows_pinned(&self) -> bool {
         self.command_bar_show_pinned
             .or_else(|| {
@@ -855,8 +869,33 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 165);
-        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 20);
+        assert_eq!(SETTINGS.len(), 166);
+        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 21);
+    }
+
+    #[test]
+    fn frequent_sites_require_local_opt_in_and_keep_existing_tab_options() {
+        let info = Settings::info("commandBarFrequentlyVisited").unwrap();
+        assert!(!info.synced && !info.config_file);
+        let mut settings = Settings::from_value(Some(&json!({
+            "newTabOpens": "commandBar",
+            "commandBarStart": {"source": "frequentlyVisited", "openTabs": {"limit": 4}}
+        })));
+        assert!(!settings.command_bar_frequently_visited);
+        assert_eq!(
+            settings.command_bar_start,
+            json!({"openTabs": {"limit": 4}})
+        );
+        assert!(
+            settings
+                .set("commandBarStart", &json!({"source": "frequentlyVisited"}))
+                .is_err()
+        );
+        settings
+            .set("commandBarFrequentlyVisited", &json!(true))
+            .unwrap();
+        let restored = Settings::from_value(Some(&json!(settings)));
+        assert!(restored.shows_frequent_pages());
     }
 
     #[test]

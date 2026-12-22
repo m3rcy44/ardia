@@ -1,4 +1,5 @@
 pub(super) const EXCLUDED: &[&str] = &[
+    "commandBarFrequentlyVisited",
     "customSearchUrl",
     "newTabUrl",
     "customSearchEngines",

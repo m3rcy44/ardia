@@ -159,6 +159,7 @@ pub enum When {
     ToolbarAddress,
     CentredCommandBar,
     NewTabCommandBar,
+    ExpandedNewTabCommandBar,
     CompactNewTabCommandBar,
     Minimalism,
     Framed,
@@ -281,6 +282,7 @@ impl Row {
             | When::ToolbarAddress
             | When::CentredCommandBar
             | When::NewTabCommandBar
+            | When::ExpandedNewTabCommandBar
             | When::CompactNewTabCommandBar
             | When::Minimalism
             | When::Framed
@@ -350,6 +352,10 @@ impl Row {
                 settings.new_tab_opens == NewTabOpens::Page && !settings.minimalism_mode
             }
             When::NewTabCommandBar => settings.new_tab_opens() == NewTabOpens::CommandBar,
+            When::ExpandedNewTabCommandBar => {
+                settings.new_tab_opens() == NewTabOpens::CommandBar
+                    && settings.new_tab_command_bar == NewTabCommandBar::Expanded
+            }
             When::CompactNewTabCommandBar => {
                 settings.new_tab_opens() == NewTabOpens::CommandBar
                     && settings.new_tab_command_bar == NewTabCommandBar::Compact
@@ -1060,6 +1066,7 @@ pub const ROWS: &[Row] = &[
         .keys("bookmarks bar favorites bar favourites bar toolbar hide bookmarks show bookmarks show bookmarks bar bookmark button star bookmarks menu copy url arc no bookmarks"),
     command_bar::APPEARANCE_NEW_TAB_OPENS,
     command_bar::NEW_TAB_LAYOUT,
+    command_bar::FREQUENTLY_VISITED,
     command_bar::SHOW_PINNED,
     row("appearance.pageFrame", Appearance, "Page frame", "Frame around the page", Control::Custom(C::PageFrame))
         .says("0 is borderless.")

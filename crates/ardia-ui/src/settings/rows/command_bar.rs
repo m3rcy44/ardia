@@ -62,6 +62,20 @@ pub(super) const NEW_TAB_LAYOUT: Row = row(
 .keys("new tab command bar compact expanded search suggestions privacy raycast cmd t")
 .when(When::NewTabCommandBar, "Set New tab opens to Command bar");
 
+pub(super) const FREQUENTLY_VISITED: Row = row(
+    "appearance.commandBarFrequentlyVisited",
+    Pane::Appearance,
+    "New tabs",
+    "Show frequently visited sites",
+    Control::Toggle("commandBarFrequentlyVisited"),
+)
+.says("Show sites from your history instead of open tabs before you type. Requires history suggestions.")
+.keys("command bar frequently visited sites top pages history suggestions expanded")
+.when(
+    When::ExpandedNewTabCommandBar,
+    "Set New tab opens to Command bar and choose Expanded",
+);
+
 pub(super) const SHOW_PINNED: Row = row(
     "appearance.commandBarShowPinned",
     Pane::Appearance,

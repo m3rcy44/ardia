@@ -121,15 +121,9 @@ pub(super) struct StartRows {
 impl StartRows {
     pub(super) fn of(settings: &Settings) -> Self {
         let tabs = settings.command_bar_start.get("openTabs");
-        let source = settings
-            .command_bar_start
-            .get("source")
-            .and_then(|v| v.as_str());
         StartRows {
             compact: settings.new_tab_command_bar == NewTabCommandBar::Compact,
-            frequent: settings.new_tab_command_bar == NewTabCommandBar::Expanded
-                && settings.command_bar_history
-                && source == Some("frequentlyVisited"),
+            frequent: settings.shows_frequent_pages(),
             show_pinned: settings.command_bar_shows_pinned(),
             hide_top_apps: tabs
                 .and_then(|tabs| tabs.get("hideTopApps"))

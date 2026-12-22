@@ -15,6 +15,10 @@ use crate::ipc::ControlError;
 use crate::plugins::defaults::{CONFIG_SETTING_KEYS, same_value};
 
 const OWN_METHOD: &[(&str, &str)] = &[
+    (
+        "commandBarFrequentlyVisited",
+        "Settings → Appearance → New tabs",
+    ),
     ("defaultProfileId", "profiles.setDefault"),
     (
         "customSearchEngines",

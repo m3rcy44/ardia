@@ -18,6 +18,7 @@ Follow `.agents/skills/release/SKILL.md`:
 2. Bump `version.env`, record the pinned plugins for `v<version>` in `apps/browser/official-plugins-history.json`, then commit and push all three files.
 3. Dispatch `.github/workflows/release.yml` with `dry_run=true` to build (`scripts/release.sh`), sign, and notarize a release candidate.
 4. Check CI's `gpui-smoke` and `gpui-update-smoke` jobs on that candidate (`gpui-smoke.sh`), and for a stable run `scripts/benchmarks/desktop/stable-gate.sh` on it.
+   Before a stable, also run `node scripts/release/quick-profiles.mjs <candidate Ardia.app> <0.2.52 Ardia.app>` by hand on a Mac with Apple silicon (about 3 minutes). It opens and closes new profiles quickly, which left every page blank in 0.2.52 (#13090). 0.2.52 is the control: if it doesn't hang, a clean candidate proves nothing. Release only on `PASSED`.
 5. **Dispatch publish from the gated commit**: for stable releases, push a `release/<version>` branch at the exact commit whose candidate passed the gate and dispatch `release.yml` with `dry_run=false --ref release/<version>` — never `--ref main`, which may have gained untested PRs while the gate ran.
 6. Keep the perf-gate Mac clear of concurrent builds: the `perflab` lock blocks other timings, not cargo/xcodebuild runs. Check and log `sysctl -n vm.loadavg` every 30 s into the gate output dir so noisy runs are caught.
 7. Point the site at the new version (`.agents/skills/release/scripts/site-version.mjs <version>`).

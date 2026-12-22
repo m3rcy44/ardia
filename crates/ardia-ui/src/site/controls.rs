@@ -24,6 +24,7 @@ use crate::site::parts::{
     panel_separator, section_label, setting_row, tile_grid, tile_row,
 };
 use crate::site::prompts::PromptPlace;
+use crate::site::seat::PanelPlace;
 use crate::site::spec::{PanelSpec, Run, panel_spec};
 use crate::site::{PageSurface, SiteMsg, SiteUi};
 use crate::window::chrome::Chrome;
@@ -295,12 +296,6 @@ fn run_click(c: &Chrome, run: &Run) -> Click {
     }
 }
 
-pub struct PanelPlace {
-    pub left: f32,
-    pub top: f32,
-    pub from_right: bool,
-}
-
 pub fn site_controls_panel(
     c: &Chrome,
     ui: &SiteUi,
@@ -493,12 +488,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         .text_color(p.text)
         .child(row);
     let _ = ui;
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
-        .into_any_element()
+    place.hold(panel)
 }
 
 pub fn hidden_elements_panel(
@@ -600,12 +590,7 @@ pub fn hidden_elements_panel(
                     .render(c),
             )
         });
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
-        .into_any_element()
+    place.hold(panel)
 }
 
 pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
@@ -613,6 +598,8 @@ pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
     PanelPlace {
         left,
         top,
+        drop: 0.0,
+        bottom: top,
         from_right: place.anchor.url_left.is_some() || place.anchor.sidebar_right,
     }
 }

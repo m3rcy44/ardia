@@ -5,7 +5,8 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INJECTION_ENTITLEMENTS, prepareApp } from "../../../../scripts/lib/app-copy.mjs";
-import { binaryOf, binaryPids, launchVariables, sleep } from "../../../../scripts/lib/instance.mjs";
+import { binaryOf, binaryPids, sleep } from "../../../../scripts/lib/instance.mjs";
+import { filmEnv } from "./film-env.mjs";
 import { serveStandIns } from "./stand-ins.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,9 +21,9 @@ const names = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--si
 const USAGE = `usage: node apps/videos/scripts/fixes/gpui-run.mjs <scene>... [--side before|after]
 
 Films scenes/<scene>.mjs on two GPUI builds (BEFORE_APP, AFTER_APP) in hidden instances: an ad hoc signed scratch copy
-of each build, ARDIA_BACKGROUND=1, a scratch ARDIA_DATA_DIR, ARDIA_TEST_INPUT=1 for control-socket input, and
-ARDIA_FRAME_TAP, which films each window from inside the app. Writes footage/<side>/<scene>.mov and .json under
-FIXES_SCRATCH for gen.py.`;
+of each build, ARDIA_BACKGROUND=1, a scratch ARDIA_DATA_DIR, an empty home folder of its own, so nothing reads the real
+browsers' data, ARDIA_TEST_INPUT=1 for control-socket input, and ARDIA_FRAME_TAP, which films each window from inside
+the app. Writes footage/<side>/<scene>.mov and .json under FIXES_SCRATCH for gen.py.`;
 if (!names.length || args.includes("--help")) {
   console.error(USAGE);
   process.exit(names.length ? 0 : 2);
@@ -150,18 +151,8 @@ async function shoot(scene, name, side) {
   mkdirSync(data, { recursive: true });
   writeFileSync(join(data, "session.json"), readFileSync(join(scratch, scene.session)));
   writeFileSync(join(data, "telemetry.json"), JSON.stringify({ sharing: false, decidedAt: 1, askDoneAt: 1 }));
-  const downloads = join(data, "downloads");
-  mkdirSync(downloads, { recursive: true });
   const switches = [`--host-resolver-rules=MAP *.example 127.0.0.1:${sitesPort}`, ...(scene.switches ?? [])];
-  const env = {
-    ARDIA_BACKGROUND: "1",
-    ARDIA_DATA_DIR: data,
-    ARDIA_TEST_INPUT: "1",
-    ARDIA_FRAME_TAP: join(data, "tap"),
-    ...launchVariables({ instance: { downloadsDir: downloads, importSourceDir: data, importSafariHome: data, ...(scene.instance ?? {}) } }),
-    ...(scene.env ?? {}),
-  };
-  const pid = await launched(app, data, env, switches);
+  const pid = await launched(app, data, filmEnv(data, scene), switches);
   let ctx = null;
   const sock = join(data, "ArdiaControl.sock");
   try {

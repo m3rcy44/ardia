@@ -1,4 +1,3 @@
-use crate::platform::sync_key_adoption::SecureKeyStore;
 use crate::sync_engine::keys::{KeyStore, plain_account};
 use parking_lot::Mutex;
 use std::path::Path;
@@ -28,11 +27,28 @@ impl SealedKeyStore {
 }
 
 impl KeyStore for SealedKeyStore {
-    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        self.lookup(account)
-            .inspect_err(|problem| log::warn!("[sync] the sync key couldn't be read: {problem}"))
-            .ok()
-            .flatten()
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        if !plain_account(account) {
+            return Ok(None);
+        }
+        let _serialized = SEALED_KEY_FILES.lock();
+        if let Some(found) = self.folder.load(account)? {
+            return Ok(Some(found));
+        }
+        let Some(earlier) = self.folder.load_earlier(account)? else {
+            return Ok(None);
+        };
+        let adopted = self.folder.save(account, &earlier).is_ok()
+            && self
+                .folder
+                .load(account)
+                .ok()
+                .flatten()
+                .is_some_and(|stored| stored.as_slice() == earlier.as_slice());
+        if !adopted {
+            log::warn!("[sync] the sync key couldn't move to its new file name yet");
+        }
+        Ok(Some(earlier))
     }
 
     fn save(&self, secret: &[u8], account: &str) -> bool {
@@ -59,32 +75,6 @@ impl KeyStore for SealedKeyStore {
                 log::warn!("[sync] the sync key couldn't be removed: {problem}");
             }
         }
-    }
-}
-
-impl SecureKeyStore for SealedKeyStore {
-    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        if !plain_account(account) {
-            return Err("invalid sync key account".into());
-        }
-        let _serialized = SEALED_KEY_FILES.lock();
-        if let Some(found) = self.folder.load(account)? {
-            return Ok(Some(found));
-        }
-        let Some(earlier) = self.folder.load_earlier(account)? else {
-            return Ok(None);
-        };
-        let adopted = self.folder.save(account, &earlier).is_ok()
-            && self
-                .folder
-                .load(account)
-                .ok()
-                .flatten()
-                .is_some_and(|stored| stored.as_slice() == earlier.as_slice());
-        if !adopted {
-            log::warn!("[sync] the sync key couldn't move to its new file name yet");
-        }
-        Ok(Some(earlier))
     }
 }
 

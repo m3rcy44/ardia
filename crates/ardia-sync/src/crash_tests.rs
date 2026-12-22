@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{fs, io, thread};
 
 use ardia_state::sync::{ProfileLink, SyncDoc};
@@ -134,8 +134,8 @@ struct TestKeys {
 }
 
 impl KeyStore for TestKeys {
-    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        self.keys.load(account)
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        self.keys.lookup(account)
     }
     fn save(&self, secret: &[u8], account: &str) -> bool {
         let ok = self
@@ -150,6 +150,136 @@ impl KeyStore for TestKeys {
         {
             self.keys.delete(account);
         }
+    }
+}
+
+struct LockableKeys {
+    keys: FileKeyStore,
+    locked: Arc<AtomicBool>,
+    says_nothing: bool,
+    prompts: Arc<AtomicUsize>,
+}
+
+impl LockableKeys {
+    fn stays_locked(&self) -> bool {
+        let locked = self.locked.load(Ordering::Acquire);
+        let prompted = locked && !self.says_nothing;
+        self.prompts
+            .fetch_add(usize::from(prompted), Ordering::AcqRel);
+        locked
+    }
+}
+
+impl KeyStore for LockableKeys {
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        match self.stays_locked() {
+            true if self.says_nothing => Ok(None),
+            true => Err("the keyring is locked".into()),
+            false => self.keys.lookup(account),
+        }
+    }
+    fn save(&self, secret: &[u8], account: &str) -> bool {
+        !self.stays_locked() && self.keys.save(secret, account)
+    }
+    fn delete(&self, account: &str) {
+        if !self.stays_locked() {
+            self.keys.delete(account);
+        }
+    }
+    fn reachable(&self, _account: &str) -> bool {
+        !self.locked.load(Ordering::Acquire)
+    }
+}
+
+#[test]
+fn removing_sync_waits_for_a_locked_keyring() {
+    for delete_data in [false, true] {
+        let (folder, dir) = (tmp(), tmp());
+        let locked = Arc::new(AtomicBool::new(false));
+        let open = |tag: &str| {
+            let keys = Box::new(LockableKeys {
+                keys: FileKeyStore::new(dir.path()),
+                locked: locked.clone(),
+                says_nothing: false,
+                prompts: Arc::default(),
+            });
+            engine_on(
+                dir.path(),
+                fresh_store(tag),
+                Arc::new(RealFs),
+                keys,
+                "Mac A",
+            )
+        };
+        let engine = open("locked-1");
+        engine.turn_on(&pstr(folder.path())).unwrap();
+        cycles(&engine, 2);
+        let key = key_path(dir.path(), &engine);
+        let keys = engine.keys.keys().unwrap();
+        let chain =
+            super::vault::Vault::new(folder.path(), keys, Arc::new(PlainFolders)).chain_path();
+        assert!(key.exists() && chain.exists());
+
+        locked.store(true, Ordering::Release);
+        engine.stop(delete_data);
+        assert!(!engine.enabled() && key.exists() && chain.exists());
+        engine.shutdown();
+        let still_locked = open("locked-2");
+        assert!(!still_locked.enabled() && key.exists() && chain.exists());
+        still_locked.shutdown();
+
+        locked.store(false, Ordering::Release);
+        assert!(!open("locked-3").enabled());
+        assert!(!key.exists(), "the key goes once the keyring opens");
+        assert_eq!(chain.exists(), !delete_data);
+    }
+}
+
+#[test]
+fn a_locked_keyring_prompts_once_for_a_removal_and_never_at_launch() {
+    for says_nothing in [false, true] {
+        let (folder, dir) = (tmp(), tmp());
+        let locked = Arc::new(AtomicBool::new(true));
+        let prompts = Arc::<AtomicUsize>::default();
+        assert!(FileKeyStore::new(dir.path()).save(&[7u8; 32], "DEV"));
+        let launch = || {
+            let keys = Arc::new(LockableKeys {
+                keys: FileKeyStore::new(dir.path()),
+                locked: locked.clone(),
+                says_nothing,
+                prompts: prompts.clone(),
+            });
+            let host = super::host::SyncHost::detached(fresh_store("prompts"));
+            let state = Arc::new(super::keys::KeyState::default());
+            EngineOutside::new(host, keys, state, Arc::new(PlainFolders), dir.path())
+        };
+        let delete = Effect::DeleteChain {
+            folder: pstr(folder.path()),
+            device: "DEV".into(),
+        };
+        let forget = Effect::ForgetKey {
+            device: "DEV".into(),
+        };
+        for effect in [&delete, &forget] {
+            prompts.store(0, Ordering::Release);
+            let removing = launch();
+            for _ in 0..20 {
+                assert_eq!(removing.run(effect, false), store::EffectOutcome::Later);
+            }
+            let once = usize::from(!says_nothing);
+            assert_eq!(prompts.swap(0, Ordering::AcqRel), once);
+            for _ in 0..20 {
+                let later = launch();
+                assert_eq!(later.run(effect, true), store::EffectOutcome::Later);
+                assert_eq!(later.run(effect, false), store::EffectOutcome::Later);
+            }
+            assert_eq!(prompts.load(Ordering::Acquire), 0, "no prompt at launch");
+        }
+        locked.store(false, Ordering::Release);
+        let unlocked = launch();
+        assert_eq!(unlocked.run(&forget, true), store::EffectOutcome::Done);
+        assert!(FileKeyStore::new(dir.path()).load("DEV").is_none());
+        assert_eq!(unlocked.run(&delete, true), store::EffectOutcome::Done);
     }
 }
 

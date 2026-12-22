@@ -248,8 +248,22 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   }
   const kaniCache = proveSteps.find((step) => step.id === "kani-cache");
   assert.equal(kaniCache.with.key, "kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}");
+  const targetCache = proveSteps.find((step) => step.id === "target-cache");
+  assert.equal(targetCache.with.path, "target/kani/state");
+  assert.equal(targetCache.if, "matrix.job.name == 'state' || matrix.job.name == 'state-windows'");
+  const targetSave = proveSteps.find((step) => String(step.uses).startsWith("actions/cache/save@") && step.with?.path === "target/kani/state");
+  assert.ok(targetSave, "state job saves the shared target/kani/state cache on main");
+  assert.match(String(targetSave.if), /matrix\.job\.name == 'state'/);
+  assert.match(String(targetSave.if), /github\.ref == 'refs\/heads\/main'/);
   const install = proveSteps.find((step) => step.name === "Install Kani");
   assert.equal(install.if, "steps.kani-cache.outputs.cache-hit != 'true'");
+  const stateSuite = readRegistry().suites.find((suite) => suite.name === "state");
+  const stateWindowsSuite = readRegistry().suites.find((suite) => suite.name === "state-windows");
+  const targetArg = (suite) => {
+    const { args } = kaniCommand(suite);
+    return args[args.indexOf("--target-dir") + 1];
+  };
+  assert.equal(targetArg(stateWindowsSuite), targetArg(stateSuite));
 });
 
 test("each suite builds one command, and only its own scope", () => {

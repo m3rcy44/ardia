@@ -124,7 +124,7 @@ exec bash -c "$*"
 chmodSync(join(bin, "ssh"), 0o755);
 writeFileSync(join(bin, "ifconfig"), `#!/bin/sh\nprintf 'lo0: flags=8049<UP,LOOPBACK>\\n\\tinet 127.0.0.1 netmask 0xff000000\\n\\tinet6 ::1 prefixlen 128\\nen0: flags=8863<UP>\\n\\tinet 192.0.2.5 netmask 0xffffff00\\n'\n`);
 chmodSync(join(bin, "ifconfig"), 0o755);
-writeFileSync(join(bin, "dscacheutil"), `#!/bin/sh\ncase "$5" in *dead*) exec sleep 30 ;; *alias*) echo "name: $5"; echo "ip_address: 192.0.2.5" ;; esac\n`);
+writeFileSync(join(bin, "dscacheutil"), `#!/bin/sh\ncase "$5" in *dead*) exec sleep 600 ;; *alias*) echo "name: $5"; echo "ip_address: 192.0.2.5" ;; esac\n`);
 chmodSync(join(bin, "dscacheutil"), 0o755);
 writeFileSync(join(bin, "pmset"), `#!/bin/sh\necho "Now drawing from '$FAKE_POWER'"\n`);
 chmodSync(join(bin, "pmset"), 0o755);
@@ -513,18 +513,18 @@ test("a blocked Mac tries the least loaded other Mac, leaving itself out by addr
   const home = remoteMac("mini9");
   const ghBefore = logSize(ghLog);
   const pickBefore = logSize(pickLog);
-  const began = Date.now();
   const result = spawnSync(runScript, ["--", "echo", "RAN-REMOTE"], {
     cwd: repo,
     env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "selfmac selfloop selfname selfalias deadmac mini9", FAKE_SSH_HOSTNAMES: `selfmac=192.0.2.5 selfloop=localhost selfname=${hostname().toUpperCase()} selfalias=selfalias.local deadmac=deadmac.local`, FAKE_PICK: "mini9" }),
     encoding: "utf8",
     timeout: 60_000,
+    killSignal: "SIGKILL",
   });
+  assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /RAN-REMOTE/);
   assert.match(result.stderr, /this Mac is on battery; trying mini9/);
   assert.equal(logTail(pickLog, pickBefore), "deadmac mini9\n", "this Mac is never a candidate");
-  assert.ok(Date.now() - began < 20_000, "a name that never resolves doesn't hold the run up");
   assert.doesNotMatch(logTail(ghLog, ghBefore), /dispatches/);
   assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
 });

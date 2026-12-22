@@ -1,4 +1,6 @@
 #[cfg(any(feature = "wayland", feature = "x11"))]
+mod compose;
+#[cfg(any(feature = "wayland", feature = "x11"))]
 mod desktop_font;
 mod dispatcher;
 mod display_connection;

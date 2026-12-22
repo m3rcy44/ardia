@@ -1,6 +1,7 @@
 use ardia_browsing_core::tab_lifecycle::{CloseSide, LifecyclePolicy, after_close};
 
 use super::*;
+mod shared_pages;
 mod synced;
 
 #[cfg(test)]
@@ -652,7 +653,7 @@ impl Tx<'_> {
                 && (self.s.tabs.get(&active).is_some_and(|t| t.page.is_asleep())
                     || Some(&active) != w.active_tab())
             {
-                self.activate(&active);
+                self.show_after_close(&w.id, &active);
             }
         }
         if record && !closed.is_empty() {
@@ -1234,7 +1235,7 @@ impl Tx<'_> {
                 },
             };
             if shown {
-                self.activate(&replacement);
+                self.show_after_close(&window, &replacement);
             } else if let Some(win) = self.window_mut(&window) {
                 win.active_tab_ids.insert(profile, replacement);
             }

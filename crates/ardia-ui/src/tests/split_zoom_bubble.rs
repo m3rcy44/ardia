@@ -177,3 +177,65 @@ fn the_zoom_bubble_fits_the_page_when_its_pane_is_too_small(cx: &mut TestAppCont
         }
     }
 }
+
+fn claim_of(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> (Rect, f32) {
+    let claims = browser.view(cx, |view| view.zoom_claims());
+    let of_tab = claims.iter().find(|(owner, _, _)| owner == tab);
+    of_tab
+        .map(|(_, rect, shift)| (*rect, *shift))
+        .unwrap_or_else(|| panic!("no claim for {tab}: {claims:?}"))
+}
+
+#[gpui::test]
+fn a_fading_bubble_never_takes_the_next_panes_offset(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (browser, tabs) = open_split(cx, 2, Orientation::Horizontal, TOOLBAR);
+    let find = ardia_state::tabs::FindState {
+        open: true,
+        query: "q".into(),
+        ..Default::default()
+    };
+    let tab = tabs[1].clone();
+    browser.act(cx, Action::SetFind { tab, find });
+    focus(&browser, cx, &tabs[0]);
+    zoom(&browser, cx);
+    let resting = claim_of(&browser, cx, &tabs[0]);
+    assert_eq!(resting.1, 0.0, "nothing else is in the left pane's corner");
+    focus(&browser, cx, &tabs[1]);
+    browser.keys(cx, "cmd-=");
+    browser.redraw(cx);
+    let next = claim_of(&browser, cx, &tabs[1]);
+    assert!(
+        next.1 > 0.0,
+        "the right pane's bubble sits under its find bar"
+    );
+    assert_eq!(claim_of(&browser, cx, &tabs[0]), resting);
+}
+
+#[gpui::test]
+fn a_bubble_opened_from_its_button_fades_where_it_was(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for panes in [1, 2] {
+        let (browser, tabs) = if panes == 1 {
+            open(cx, 1, TOOLBAR)
+        } else {
+            open_split(cx, panes, Orientation::Horizontal, TOOLBAR)
+        };
+        let always = SettingsPatch::new().set("addressBarButtons", "always");
+        apply_settings_and_redraw(&browser, cx, always);
+        focus(&browser, cx, &tabs[0]);
+        zoom(&browser, cx);
+        let corner = claim_of(&browser, cx, &tabs[0]);
+        wait_for_the_bubble_to_close(&browser, cx);
+        browser.click(cx, "url-zoom");
+        settle(&browser, cx);
+        let clicked = claim_of(&browser, cx, &tabs[0]);
+        assert_ne!(
+            clicked.0, corner.0,
+            "{panes}: the button isn't in the corner"
+        );
+        browser.keys(cx, "escape");
+        browser.redraw(cx);
+        assert_eq!(claim_of(&browser, cx, &tabs[0]), clicked, "{panes} panes");
+    }
+}

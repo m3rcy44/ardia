@@ -51,8 +51,10 @@ use super::{
 use crate::fast::click_count::ClickCount;
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 use crate::linux::{
-    capslock_from_xkb, get_xkb_compose_state, keystroke_from_xkb, keystroke_underlying_dead_key,
-    modifiers_from_xkb, new_xkb_context, open_uri_internal,
+    capslock_from_xkb,
+    compose::Compose,
+    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
+    open_uri_internal,
     platform::SCROLL_LINES,
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
@@ -229,7 +231,7 @@ pub struct X11ClientState {
     pub last_modifiers_changed_event: Modifiers,
     pub last_capslock_changed_event: Capslock,
 
-    pub(crate) compose_state: Option<xkbc::compose::State>,
+    compose: Compose,
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
@@ -525,7 +527,6 @@ impl X11Connection {
             );
             xkbc::x11::state_new_from_device(&xkb_keymap, &xcb_connection, xkb_device_id)
         };
-        let compose_state = get_xkb_compose_state(&xkb_context);
         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
         let keyboard_layout = LinuxKeyboardLayout::from_keymap(&xkb_state.get_keymap(), layout_idx);
 
@@ -600,7 +601,7 @@ impl X11Connection {
                 ximc,
                 xim_handler,
 
-                compose_state,
+                compose: Compose::load(),
                 pre_edit_text: None,
                 pre_key_char_down: None,
                 composing: false,
@@ -1392,7 +1393,7 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
-                if let Some(compose_state) = state.compose_state.as_mut() {
+                if let Some(compose_state) = state.compose.loaded() {
                     compose_state.reset();
                 }
                 state.pre_edit_text.take();
@@ -1483,7 +1484,7 @@ impl X11Client {
                         return Some(());
                     }
 
-                    if let Some(mut compose_state) = state.compose_state.take() {
+                    if let Some(mut compose_state) = state.compose.take() {
                         compose_state.feed(keysym);
                         match compose_state.status() {
                             xkbc::Status::Composed => {
@@ -1518,7 +1519,7 @@ impl X11Client {
                             }
                             _ => {}
                         }
-                        state.compose_state = Some(compose_state);
+                        state.compose.put_back(compose_state);
                     }
                     keystroke
                 };
@@ -1583,7 +1584,7 @@ impl X11Client {
                     window.handle_ime_unmark();
                     state = self.0.borrow_mut();
                 } else if let Some(text) = state.pre_edit_text.take() {
-                    if let Some(compose_state) = state.compose_state.as_mut() {
+                    if let Some(compose_state) = state.compose.loaded() {
                         compose_state.reset();
                     }
                     drop(state);

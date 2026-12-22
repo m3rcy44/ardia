@@ -4,6 +4,7 @@ pub mod model;
 pub mod parts;
 pub mod prompts;
 pub mod render;
+pub mod seat;
 pub mod selection;
 pub mod spec;
 

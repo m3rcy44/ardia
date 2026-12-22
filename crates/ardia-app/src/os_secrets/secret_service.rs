@@ -318,6 +318,27 @@ pub fn store(schema: &Schema, account: &str, secret: &[u8]) -> Result<(), Failur
     }))
 }
 
+pub fn unlocked(schema: &Schema, account: &str) -> Result<bool, Failure> {
+    let attributes = account_attributes(schema, account);
+    run(with_service(|service| async move {
+        let default = service
+            .with_alias(Service::DEFAULT_COLLECTION)
+            .await
+            .map_err(failure_of)?;
+        if let Some(default) = default
+            && default.is_locked().await.map_err(failure_of)?
+        {
+            return Ok(false);
+        }
+        for item in matching(&service, &attributes).await? {
+            if item.is_locked().await.map_err(failure_of)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }))
+}
+
 pub fn clear(schema: &Schema, account: &str) -> Result<(), Failure> {
     let attributes = account_attributes(schema, account);
     run(with_service(|service| async move {
@@ -527,6 +548,7 @@ mod tests {
             Some(&b"second"[..])
         );
         assert_eq!(lookup(&SYNC_KEY, &account), Ok(None));
+        assert_eq!(unlocked(&CONNECTED_ACCOUNTS, &account), Ok(true));
         clear(&CONNECTED_ACCOUNTS, &account).unwrap();
         assert_eq!(lookup(&CONNECTED_ACCOUNTS, &account), Ok(None));
         clear(&CONNECTED_ACCOUNTS, &account).unwrap();

@@ -327,6 +327,17 @@ PATH_HOOK(FILE *, fopen64, (const char *path, const char *mode), (path, mode), p
 PATH_HOOK(int, stat64, (const char *path, struct stat64 *into), (path, into), path)
 PATH_HOOK(int, lstat64, (const char *path, struct stat64 *into), (path, into), path)
 AT_HOOK(int, fstatat64, (int folder, const char *path, struct stat64 *into, int flags), (folder, path, into, flags), folder, path)
+#define STAT_BEFORE_GLIBC_2_33(size) \
+  int __xstat##size(int version, const char *path, struct stat##size *into); \
+  int __lxstat##size(int version, const char *path, struct stat##size *into); \
+  int __fxstat##size(int version, int fd, struct stat##size *into); \
+  int __fxstatat##size(int version, int folder, const char *path, struct stat##size *into, int flags); \
+  HOOK(int, __xstat##size, (int version, const char *path, struct stat##size *into), (version, path, into), note(TRIPWIRE_FILE, "stat" #size, path)) \
+  HOOK(int, __lxstat##size, (int version, const char *path, struct stat##size *into), (version, path, into), note(TRIPWIRE_FILE, "lstat" #size, path)) \
+  HOOK(int, __fxstat##size, (int version, int fd, struct stat##size *into), (version, fd, into), note_fd("fstat" #size, fd, 0)) \
+  HOOK(int, __fxstatat##size, (int version, int folder, const char *path, struct stat##size *into, int flags), (version, folder, path, into, flags), note_at("fstatat" #size, folder, path))
+STAT_BEFORE_GLIBC_2_33()
+STAT_BEFORE_GLIBC_2_33(64)
 AT_HOOK(int, statx, (int folder, const char *restrict path, int flags, unsigned mask, struct statx *restrict into), (folder, path, flags, mask, into), folder, path)
 FD_HOOK(int, fstat64, (int fd, struct stat64 *into), (fd, into), fd)
 FD_HOOK(int, fstatfs64, (int fd, struct statfs64 *into), (fd, into), fd)
@@ -348,6 +359,20 @@ FD_HOOK(ssize_t, __pread_chk, (int fd, void *into, size_t bytes, off_t at, size_
 FD_HOOK(ssize_t, __pread64_chk, (int fd, void *into, size_t bytes, off64_t at, size_t room), (fd, into, bytes, at, room), fd)
 FD_HOOK(ssize_t, pwrite64, (int fd, const void *from, size_t bytes, off64_t at), (fd, from, bytes, at), fd)
 FD_HOOK(ssize_t, copy_file_range, (int from, off64_t *from_at, int to, off64_t *to_at, size_t bytes, unsigned flags), (from, from_at, to, to_at, bytes, flags), from)
+
+static int blocking_end(int from, int to, unsigned flags) {
+  int ends[] = {from, to};
+  for (int index = 0; index < 2; index += 1) {
+    mode_t type = fd_type(ends[index]);
+    int pipe_waits = !(flags & SPLICE_F_NONBLOCK);
+    if (S_ISREG(type) || S_ISBLK(type) || (fd_blocks(ends[index]) && (!S_ISFIFO(type) || pipe_waits))) return ends[index];
+  }
+  return -1;
+}
+
+HOOK(ssize_t, splice, (int from, off64_t *from_at, int to, off64_t *to_at, size_t bytes, unsigned flags), (from, from_at, to, to_at, bytes, flags), note_fd("splice", blocking_end(from, to, flags), 0))
+int pidfd_spawnp(int *restrict child, const char *restrict path, const posix_spawn_file_actions_t *restrict actions, const posix_spawnattr_t *restrict attributes, char *const arguments[restrict], char *const environment[restrict]);
+HOOK(int, pidfd_spawnp, (int *restrict child, const char *restrict path, const posix_spawn_file_actions_t *restrict actions, const posix_spawnattr_t *restrict attributes, char *const arguments[restrict], char *const environment[restrict]), (child, path, actions, attributes, arguments, environment), note(TRIPWIRE_PROCESS, "pidfd_spawnp", path))
 FD_HOOK(ssize_t, sendfile, (int to, int from, off_t *at, size_t bytes), (to, from, at, bytes), from)
 FD_HOOK(ssize_t, sendfile64, (int to, int from, off64_t *at, size_t bytes), (to, from, at, bytes), from)
 HOOK(int, fdatasync, (int fd), (fd), note_flush("fdatasync", fd))

@@ -45,7 +45,7 @@ pub fn centring_insets(layout: &ChromeLayout, left: f32, right: f32, content: f3
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StageKey {
     Find(TabId),
-    Zoom,
+    Zoom(TabId),
     Handoff(TabId),
     MeetingAlert,
 }
@@ -54,10 +54,14 @@ impl StageKey {
     pub fn priority(&self) -> u8 {
         match self {
             StageKey::Find(_) => 100,
-            StageKey::Zoom => 90,
+            StageKey::Zoom(_) => 90,
             StageKey::Handoff(_) => 70,
             StageKey::MeetingAlert => 60,
         }
+    }
+
+    fn trades_places_with(&self, other: &StageKey) -> bool {
+        matches!((self, other), (StageKey::Zoom(_), StageKey::Zoom(_)))
     }
 }
 
@@ -74,15 +78,15 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 pub fn stacked(claims: &[StageClaim]) -> Vec<(StageKey, f32)> {
     let mut order: Vec<&StageClaim> = claims.iter().collect();
     order.sort_by_key(|claim| std::cmp::Reverse(claim.key.priority()));
-    let mut placed: Vec<Rect> = Vec::with_capacity(order.len());
+    let mut placed: Vec<(&StageKey, Rect)> = Vec::with_capacity(order.len());
     let mut shifts = Vec::with_capacity(order.len());
     for claim in order {
         let mut rect = claim.rect;
         for _ in 0..=placed.len() {
             let Some(lowest) = placed
                 .iter()
-                .filter(|above| overlaps(&rect, above))
-                .map(Rect::bottom)
+                .filter(|(key, above)| !claim.key.trades_places_with(key) && overlaps(&rect, above))
+                .map(|(_, above)| above.bottom())
                 .reduce(f32::max)
             else {
                 break;
@@ -90,7 +94,7 @@ pub fn stacked(claims: &[StageClaim]) -> Vec<(StageKey, f32)> {
             rect.y = lowest + STACK_GAP;
         }
         shifts.push((claim.key.clone(), rect.y - claim.rect.y));
-        placed.push(rect);
+        placed.push((&claim.key, rect));
     }
     shifts
 }
@@ -145,6 +149,8 @@ pub struct OverlayStage {
     shifts: HashMap<StageKey, Shift>,
     now: Option<Instant>,
     still: bool,
+    #[cfg(test)]
+    pub(crate) claims: Vec<StageClaim>,
 }
 
 impl OverlayStage {
@@ -155,6 +161,10 @@ impl OverlayStage {
         now: Instant,
         still: bool,
     ) -> bool {
+        #[cfg(test)]
+        {
+            self.claims = claims.to_vec();
+        }
         let targets = stacked(claims);
         self.shifts
             .retain(|key, _| targets.iter().any(|(target, _)| target == key));
@@ -206,6 +216,10 @@ mod tests {
         TabId::new(id)
     }
 
+    fn zoom_key() -> StageKey {
+        StageKey::Zoom(tab("a"))
+    }
+
     fn shift_of(shifts: &[(StageKey, f32)], key: &StageKey) -> f32 {
         shifts
             .iter()
@@ -219,7 +233,7 @@ mod tests {
         let find = StageKey::Find(tab("a"));
         let shifts = stacked(&[
             StageClaim {
-                key: StageKey::Zoom,
+                key: zoom_key(),
                 rect: Rect::new(900.0, 52.0, 240.0, 50.0),
             },
             StageClaim {
@@ -228,7 +242,7 @@ mod tests {
             },
         ]);
         assert_eq!(shift_of(&shifts, &find), 0.0);
-        assert_eq!(shift_of(&shifts, &StageKey::Zoom), 96.0 + STACK_GAP - 52.0);
+        assert_eq!(shift_of(&shifts, &zoom_key()), 96.0 + STACK_GAP - 52.0);
     }
 
     #[test]
@@ -245,7 +259,7 @@ mod tests {
                 rect: Rect::new(860.0, 24.0, 300.0, 32.0),
             },
             StageClaim {
-                key: StageKey::Zoom,
+                key: zoom_key(),
                 rect: Rect::new(920.0, 16.0, 240.0, 50.0),
             },
             StageClaim {
@@ -274,9 +288,34 @@ mod tests {
                 .map(|claim| claim.rect.y + shift_of(&shifts, key))
                 .expect("claimed")
         };
-        assert!(top(&find) < top(&StageKey::Zoom));
-        assert!(top(&StageKey::Zoom) < top(&handoff));
+        assert!(top(&find) < top(&zoom_key()));
+        assert!(top(&zoom_key()) < top(&handoff));
         assert!(top(&handoff) < top(&StageKey::MeetingAlert));
+    }
+
+    #[test]
+    fn a_fading_zoom_bubble_keeps_its_place_beside_the_next_one() {
+        let find = StageKey::Find(tab("b"));
+        let next = StageKey::Zoom(tab("b"));
+        let claim = |key: &StageKey, x: f32| StageClaim {
+            key: key.clone(),
+            rect: Rect::new(x, 16.0, 240.0, 50.0),
+        };
+        let shifts = stacked(&[
+            claim(&zoom_key(), 300.0),
+            claim(&next, 920.0),
+            claim(&find, 900.0),
+        ]);
+        assert_eq!(shift_of(&shifts, &zoom_key()), 0.0, "its own pane is free");
+        assert_eq!(shift_of(&shifts, &next), 50.0 + STACK_GAP);
+
+        let shifts = stacked(&[claim(&zoom_key(), 920.0), claim(&next, 920.0)]);
+        assert_eq!(shift_of(&shifts, &zoom_key()), 0.0);
+        assert_eq!(
+            shift_of(&shifts, &next),
+            0.0,
+            "one bubble gives way to the other"
+        );
     }
 
     #[test]
@@ -306,22 +345,22 @@ mod tests {
             rect: Rect::new(820.0, 20.0, 340.0, 40.0),
         };
         let zoom = StageClaim {
-            key: StageKey::Zoom,
+            key: zoom_key(),
             rect: Rect::new(920.0, 16.0, 240.0, 50.0),
         };
         assert!(!stage.arrange("w", std::slice::from_ref(&zoom), start, false));
-        assert_eq!(stage.shift(&StageKey::Zoom), 0.0);
+        assert_eq!(stage.shift(&zoom_key()), 0.0);
         assert!(stage.arrange("w", &[zoom.clone(), find.clone()], start, false));
-        assert_eq!(stage.shift(&StageKey::Zoom), 0.0);
+        assert_eq!(stage.shift(&zoom_key()), 0.0);
         let half = start + RESTACK / 2;
         stage.arrange("w", &[zoom.clone(), find.clone()], half, false);
-        let midway = stage.shift(&StageKey::Zoom);
+        let midway = stage.shift(&zoom_key());
         assert!(midway > 0.0 && midway < 60.0 + STACK_GAP - 16.0);
         assert!(!stage.arrange("w", &[zoom.clone(), find], start + RESTACK, false));
-        assert_eq!(stage.shift(&StageKey::Zoom), 60.0 + STACK_GAP - 16.0);
+        assert_eq!(stage.shift(&zoom_key()), 60.0 + STACK_GAP - 16.0);
         assert!(stage.arrange("w", std::slice::from_ref(&zoom), start + RESTACK, false));
         assert!(!stage.arrange("w", &[zoom], start + RESTACK * 2, false));
-        assert_eq!(stage.shift(&StageKey::Zoom), 0.0);
+        assert_eq!(stage.shift(&zoom_key()), 0.0);
     }
 
     #[test]
@@ -329,7 +368,7 @@ mod tests {
         let mut stage = OverlayStage::default();
         let now = Instant::now();
         let zoom = StageClaim {
-            key: StageKey::Zoom,
+            key: zoom_key(),
             rect: Rect::new(920.0, 16.0, 240.0, 50.0),
         };
         let find = StageClaim {
@@ -338,7 +377,7 @@ mod tests {
         };
         stage.arrange("w", std::slice::from_ref(&zoom), now, true);
         assert!(!stage.arrange("w", &[zoom, find], now, true));
-        assert_eq!(stage.shift(&StageKey::Zoom), 60.0 + STACK_GAP - 16.0);
+        assert_eq!(stage.shift(&zoom_key()), 60.0 + STACK_GAP - 16.0);
     }
 
     #[test]

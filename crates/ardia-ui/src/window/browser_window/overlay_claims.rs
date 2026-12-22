@@ -122,6 +122,21 @@ impl BrowserWindowView {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn zoom_claims(&self) -> Vec<(TabId, Rect, f32)> {
+        let claims = self.overlay_stage.claims.iter();
+        claims
+            .filter_map(|claim| match &claim.key {
+                StageKey::Zoom(tab) => Some((
+                    tab.clone(),
+                    claim.rect,
+                    self.overlay_stage.shift(&claim.key),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn overlay_claims(&self, chrome: &Chrome, sources: Sources) -> Vec<StageClaim> {
         let window = self.window_id.as_str();
         let page = chrome.layout.page();
@@ -137,19 +152,23 @@ impl BrowserWindowView {
                 StageClaim { key, rect }
             })
             .collect();
-        let panels = sources.site_panels;
-        let zoom = [&panels.active, &panels.leaving]
+        let panels = [&sources.site_panels.active, &sources.site_panels.leaving];
+        let zooms = panels
             .into_iter()
             .flatten()
-            .find(|(panel, _)| panel.popover == Popover::Zoom);
-        if let Some((panel, _)) = zoom.filter(|_| chrome.active.is_some()) {
-            let anchor = crate::site::render::toolbar_button_anchor(chrome, &panel.popover);
-            let page = self.site_panel_page(chrome, page, &panel.popover, &panel.owner, anchor);
-            claims.push(StageClaim {
-                key: StageKey::Zoom,
-                rect: crate::site::render::zoom_rect(chrome, page, sources.sidebar_toggle),
-            });
-        }
+            .map(|(panel, _)| panel)
+            .filter(|panel| panel.popover == Popover::Zoom && chrome.active.is_some());
+        claims.extend(zooms.map(|panel| {
+            let (owner, anchor) = (&panel.owner, panel.anchor);
+            let page = self
+                .site_panel_column(chrome, page, &panel.popover, owner, anchor)
+                .page;
+            let toggle = sources.sidebar_toggle;
+            StageClaim {
+                key: StageKey::Zoom(owner.clone()),
+                rect: crate::site::render::zoom_rect(chrome, page, toggle, anchor),
+            }
+        }));
         claims.extend(sources.handoffs.iter().map(|(tab, card)| {
             let key = StageKey::Handoff(tab.clone());
             StageClaim {

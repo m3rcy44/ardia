@@ -7,7 +7,6 @@ use std::{
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use std::{
-    ffi::OsString,
     fs::File,
     io::Read as _,
     os::fd::{AsFd, AsRawFd},
@@ -1614,28 +1613,6 @@ fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {
         "libxkbcommon failed to create an XKB context"
     );
     Ok(context)
-}
-
-#[cfg(any(feature = "wayland", feature = "x11"))]
-pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::State> {
-    let mut locales = Vec::default();
-    if let Some(locale) = env::var_os("LC_CTYPE") {
-        locales.push(locale);
-    }
-    locales.push(OsString::from("C"));
-    let mut state: Option<xkb::compose::State> = None;
-    for locale in locales {
-        if let Ok(table) =
-            xkb::compose::Table::new_from_locale(cx, &locale, xkb::compose::COMPILE_NO_FLAGS)
-        {
-            state = Some(xkb::compose::State::new(
-                &table,
-                xkb::compose::STATE_NO_FLAGS,
-            ));
-            break;
-        }
-    }
-    state
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]

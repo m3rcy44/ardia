@@ -7,13 +7,15 @@ use gpui::{
 
 use crate::HostCommand;
 use crate::site::controls::{
-    PanelPlace, hidden_elements_panel, site_button_place, site_controls_panel, zoom_panel,
+    hidden_elements_panel, site_button_place, site_controls_panel, zoom_panel,
 };
 use crate::site::model::SitePage;
 use crate::site::parts::{
-    HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH,
+    BLOCKED_POPUPS_WIDTH, HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR,
+    ZOOM_WIDTH,
 };
 use crate::site::prompts::{PromptPlace, blocked_popups_prompt, page_prompts};
+use crate::site::seat::{PanelColumn, PanelPlace};
 use crate::site::selection::selection_popover;
 use crate::site::{PAGE_MARGIN, PageAnchor, SiteUi};
 use crate::window::chrome::Chrome;
@@ -241,20 +243,28 @@ pub fn native_site_wanted(
     crate::native_popover::site_wanted(c, &spec, native_site_anchor(c, page, sidebar_toggle))
 }
 
+pub fn panel_width(popover: &Popover) -> f32 {
+    match popover {
+        Popover::SiteControls => SITE_PANEL_WIDTH,
+        Popover::Zoom => ZOOM_WIDTH,
+        Popover::BlockedPopups => BLOCKED_POPUPS_WIDTH,
+        _ => HIDDEN_ELEMENTS_WIDTH,
+    }
+}
+
 pub fn zoom_room() -> (f32, f32) {
     let margin = ardia_theme::layout::panel::POPOVER_MARGIN;
     let bar = ZOOM_BAR + 2.0 * crate::primitives::controls::POPOVER_BORDER;
     (ZOOM_WIDTH + 2.0 * PAGE_MARGIN, bar + 2.0 * margin)
 }
 
-pub fn zoom_rect(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {
-    let place = popover_place(
-        c,
-        page,
-        &Popover::Zoom,
-        sidebar_toggle,
-        toolbar_button_anchor(c, &Popover::Zoom),
-    );
+pub fn zoom_rect(
+    c: &Chrome,
+    page: Rect,
+    sidebar_toggle: bool,
+    toolbar_anchor: Option<Rect>,
+) -> Rect {
+    let place = popover_place(c, page, &Popover::Zoom, sidebar_toggle, toolbar_anchor);
     let at = site_button_place(&place, ZOOM_WIDTH);
     Rect::new(
         at.left,
@@ -274,7 +284,7 @@ pub struct PopoverMotion {
 pub fn popover_layer(
     c: &Chrome,
     ui: &SiteUi,
-    page: Rect,
+    column: PanelColumn,
     tab: &Tab,
     popover: &Popover,
     sidebar_toggle: bool,
@@ -285,7 +295,7 @@ pub fn popover_layer(
         open,
     }: PopoverMotion,
 ) -> Option<AnyElement> {
-    let place = popover_place(c, page, popover, sidebar_toggle, toolbar_anchor);
+    let place = popover_place(c, column.page, popover, sidebar_toggle, toolbar_anchor);
     let shift = if *popover == Popover::Zoom {
         zoom_shift
     } else {
@@ -295,6 +305,8 @@ pub fn popover_layer(
         let placed = site_button_place(&place, width);
         PanelPlace {
             top: placed.top + shift,
+            drop: column.drop_from(placed.top),
+            bottom: c.layout.height - ardia_theme::layout::panel::POPOVER_MARGIN,
             ..placed
         }
     };
@@ -302,7 +314,7 @@ pub fn popover_layer(
         let placed = at(width);
         (
             placed.left + if placed.from_right { width } else { 0.0 },
-            placed.top,
+            placed.top + placed.drop,
             placed.from_right,
         )
     };
@@ -323,12 +335,7 @@ pub fn popover_layer(
             let data = c.host.site_panel(&tab.id);
             let place = at(SITE_PANEL_WIDTH);
             let height = c.layout.height - place.top - ardia_theme::layout::panel::POPOVER_MARGIN;
-            div()
-                .absolute()
-                .left(crate::scale::px(place.left))
-                .top(crate::scale::px(place.top))
-                .child(site_controls_panel(c, ui, tab, &data, height))
-                .into_any_element()
+            place.hold(site_controls_panel(c, ui, tab, &data, height))
         }
         Popover::Zoom => {
             let tab = ui
@@ -341,7 +348,7 @@ pub fn popover_layer(
         }
         Popover::BlockedPopups => {
             let data = site_page_of(c, tab);
-            blocked_popups_prompt(c, &place, &tab.id, &data.popups)?
+            blocked_popups_prompt(c, at(BLOCKED_POPUPS_WIDTH), &tab.id, &data.popups)?
         }
         Popover::Custom(name) if name == HIDDEN_ELEMENTS_POPOVER => {
             if open && ui.note_panel_open(&tab.id) {

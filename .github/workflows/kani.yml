@@ -144,6 +144,13 @@ jobs:
             ~/.cargo/git/db
           key: kani-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}
           restore-keys: kani-cargo-v1-Linux-X64-
+      - id: target-cache
+        if: matrix.job.name == 'state' || matrix.job.name == 'state-windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/state
+          key: kani-target-v1-Linux-X64-state-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: kani-target-v1-Linux-X64-state-${{ env.KANI_VERSION }}-
       - name: Install Kani
         if: steps.kani-cache.outputs.cache-hit != 'true'
         run: |
@@ -151,10 +158,24 @@ jobs:
           cargo kani setup
       - name: Prove
         env:
+          CARGO_INCREMENTAL: "0"
           SUITES: ${{ matrix.job.suites }}
         run: |
           read -ra suites <<<"$SUITES"
           node scripts/ci/kani.mjs run "${suites[@]}" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Prune transient Kani target artifacts
+        if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          if [ -d target/kani/state ]; then
+            find target/kani/state -type d -name incremental -exec rm -rf {} +
+            find target/kani/state -type f \( -name '*.goto' -o -name '*.out' -o -name '*.smt2' -o -name '*.symtab.json' \) -delete
+          fi
+      - if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/state
+          key: kani-target-v1-Linux-X64-state-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock', 'rust-toolchain.toml') }}
       - if: ${{ success() && steps.kani-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

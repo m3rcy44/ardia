@@ -68,7 +68,7 @@ test("sway starts in a private runtime folder, proves its output size over IPC a
   assert.equal(alive(pid), false);
 });
 
-test("a sway that exits, never serves its display, or shows the wrong output size fails with what it said", async (t) => {
+test("a sway that exits, never serves its display, or shows the wrong output size fails with what it said", { timeout: 120_000 }, async (t) => {
   const dir = makeTempDir(t);
   const swaymsg = fakeSwaymsg(dir);
   const exits = script(join(dir, "sway-exits"), 'console.error("[backend/backend.c] Failed to create backend");\nprocess.exit(4);\n');
@@ -76,9 +76,15 @@ test("a sway that exits, never serves its display, or shows the wrong output siz
   const silent = script(join(dir, "sway-silent"), "setInterval(() => {}, 60000);\n");
   await assert.rejects(startSway(join(dir, "b"), { command: silent, swaymsg, timeoutMs: 300 }), /sway did not serve a 1280x1024 Wayland output within 300 ms \(no output yet\)/);
   await assert.rejects(startSway(join(dir, "c"), { command: join(dir, "missing-sway"), swaymsg }), /sway exited before serving a Wayland display \(spawn .*ENOENT/);
-  const wide = join(dir, "wide");
-  mkdirSync(wide);
-  await assert.rejects(startSway(join(dir, "d"), { command: fakeSway(dir), swaymsg: fakeSwaymsg(wide, { output: { width: 1920, height: 1080 } }), timeoutMs: 1_000 }), /sway did not serve a 1280x1024 Wayland output within 1000 ms \(1920x1080\)/);
+  const answered = join(dir, "answered");
+  const outputs = [{ name: "HEADLESS-1", active: true, scale: 1, rect: { x: 0, y: 0, width: 1920, height: 1080 } }];
+  const wide = script(join(dir, "swaymsg-wide"), `import { writeFileSync } from "node:fs";
+console.log(${JSON.stringify(JSON.stringify(outputs))});
+writeFileSync(${JSON.stringify(answered)}, "");
+`);
+  const started = Date.now();
+  t.mock.method(Date, "now", () => (existsSync(answered) ? started + 1_000 : started));
+  await assert.rejects(startSway(join(dir, "d"), { command: fakeSway(dir), swaymsg: wide, timeoutMs: 1_000 }), /sway did not serve a 1280x1024 Wayland output within 1000 ms \(1920x1080\)/);
 });
 
 test("startSway hands over its stop handle as soon as sway starts, before it serves a display", async (t) => {

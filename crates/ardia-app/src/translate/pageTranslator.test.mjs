@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -8,6 +8,8 @@ import { after, before, test } from "node:test";
 const INSTALL = readFileSync(new URL("./page_translator.js", import.meta.url), "utf8");
 const TOKEN = "t-1";
 const REQUEST_MS = 20000;
+const CLOSE_MS = 10000;
+const STDERR_DRAIN_MS = 1000;
 
 function playwrightChromes() {
   const out = [];
@@ -35,35 +37,71 @@ function findChrome() {
   ].find((path) => path && existsSync(path));
 }
 
+function closedWithin(closed, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    closed.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+async function closeChrome(child, closed, profile, waitMs) {
+  child.kill("SIGKILL");
+  if (!(await closedWithin(closed, waitMs))) {
+    throw new Error(`Chrome (pid ${child.pid}) or one of its helpers was still running ${waitMs} ms after Chrome was stopped, so its profile ${profile} was left in place`);
+  }
+  rmSync(profile, { recursive: true, force: true });
+}
+
 class Browser {
   static async launch(path) {
     const profile = mkdtempSync(join(tmpdir(), "ardia-translate-"));
     const child = spawn(path, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-    const url = await new Promise((resolve, reject) => {
-      let seen = "";
-      const timer = setTimeout(() => reject(new Error(`Chrome didn't open DevTools:\n${seen}`)), 30000);
-      child.stderr.on("data", (chunk) => {
-        seen += chunk;
-        const found = seen.match(/DevTools listening on (ws:\/\/\S+)/);
-        if (found) {
-          clearTimeout(timer);
-          resolve(found[1]);
-        }
+    const closed = new Promise((resolve) => {
+      child.once("close", resolve);
+      child.once("error", () => child.pid === undefined && resolve());
+    });
+    let timer;
+    try {
+      const url = await new Promise((resolve, reject) => {
+        let seen = "";
+        timer = setTimeout(() => reject(new Error(`Chrome didn't open DevTools:\n${seen}`)), 30000);
+        child.stderr.on("data", (chunk) => {
+          seen += chunk;
+          const found = seen.match(/DevTools listening on (ws:\/\/\S+)/);
+          if (found) resolve(found[1]);
+        });
+        child.once("error", reject);
+        child.once("exit", (code) => {
+          closedWithin(closed, STDERR_DRAIN_MS).then(() => reject(new Error(`Chrome exited (${code}):\n${seen}`)));
+        });
       });
-      child.on("exit", (code) => reject(new Error(`Chrome exited (${code}):\n${seen}`)));
-    });
-    const socket = new WebSocket(url);
-    await new Promise((resolve, reject) => {
-      socket.onopen = resolve;
-      socket.onerror = reject;
-    });
-    return new Browser(child, socket, profile);
+      const socket = new WebSocket(url);
+      await new Promise((resolve, reject) => {
+        socket.onopen = resolve;
+        socket.onerror = () => reject(new Error(`the DevTools connection to ${url} failed to open`));
+      });
+      return new Browser(child, socket, profile, closed);
+    } catch (error) {
+      const exited = child.exitCode !== null || child.signalCode !== null;
+      try {
+        await closeChrome(child, closed, profile, exited ? STDERR_DRAIN_MS : CLOSE_MS);
+      } catch (removing) {
+        throw new AggregateError([error, removing], `${error.message}\n${removing.message}`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  constructor(child, socket, profile) {
+  constructor(child, socket, profile, closed) {
     this.child = child;
     this.socket = socket;
     this.profile = profile;
+    this.closed = closed;
     this.seq = 0;
     this.waiting = new Map();
     this.gone = null;
@@ -112,10 +150,9 @@ class Browser {
     return page;
   }
 
-  close() {
+  async close() {
     this.socket.close();
-    this.child.kill("SIGKILL");
-    rmSync(this.profile, { recursive: true, force: true });
+    await closeChrome(this.child, this.closed, this.profile, CLOSE_MS);
   }
 }
 
@@ -192,7 +229,9 @@ before(async () => {
   browser = await Browser.launch(chrome);
 });
 
-after(() => browser?.close());
+after(async () => {
+  await browser?.close();
+});
 
 const pageTest = (name, body, html = LONG_PAGE) =>
   test(name, async () => {
@@ -462,3 +501,117 @@ pageTest(
   },
   '<nav><a href="#">Noticias</a><a href="#">Última <b>hora</b></a> <a href="#">Mi cuenta</a></nav><nav>Vuelve a <a href="#">la página de inicio</a> para continuar.</nav>',
 );
+
+const WRITING_HELPER = `
+const { mkdirSync, writeFileSync, writeSync } = require("node:fs");
+const { join } = require("node:path");
+const [profile, done, parent] = process.argv.slice(1);
+const defaults = join(profile, "Default");
+const startedAt = Date.now();
+let orphanedAt = 0;
+for (let i = 0; Date.now() - startedAt < 20000 && (!orphanedAt || Date.now() - orphanedAt < 200); i++) {
+  if (!orphanedAt && process.ppid !== Number(parent)) orphanedAt = Date.now();
+  mkdirSync(defaults, { recursive: true });
+  writeFileSync(join(defaults, "f" + (i % 4000)), "x");
+  if (i === 0) writeSync(1, "writing\\n");
+}
+writeFileSync(done, "done");
+`;
+
+const CHROME_WITH_WRITING_HELPER = `
+const { spawn } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const { createServer } = require("node:http");
+const { join } = require("node:path");
+const flag = "--user-data-dir=";
+const profile = process.argv.find((arg) => arg.startsWith(flag)).slice(flag.length);
+const server = createServer();
+server.on("upgrade", (request, socket) => {
+  socket.on("error", () => {});
+  const accept = createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  socket.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n");
+});
+const helper = spawn(process.execPath, ["-e", ${JSON.stringify(WRITING_HELPER)}, profile, join(__dirname, "helper-done"), String(process.pid)], { stdio: ["ignore", "pipe", "inherit"] });
+helper.stdout.once("data", () => server.listen(0, "127.0.0.1", () => process.stderr.write("DevTools listening on ws://127.0.0.1:" + server.address().port + "/devtools/browser/fake\\n")));
+`;
+
+const CHROME_THAT_EXITS_EARLY = `
+process.stderr.write("no display\\n");
+process.exit(3);
+`;
+
+const CHROME_THAT_EXITS_LEAVING_A_HELPER = `
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const helper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: ["ignore", "ignore", "inherit"] });
+writeFileSync(join(__dirname, "helper-pid"), String(helper.pid));
+process.stderr.write("crashed\\n");
+process.exit(3);
+`;
+
+const shellQuoted = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+const profilesIn = (dir) => readdirSync(dir).filter((name) => name.startsWith("ardia-translate-"));
+
+function privateTmp(t) {
+  const dir = mkdtempSync(join(tmpdir(), "chrome-harness-$NAME-it's-"));
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  t.after(() => {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function fakeChrome(t, source) {
+  const dir = mkdtempSync(join(tmpdir(), "fake-chrome-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "chrome.cjs");
+  writeFileSync(script, source);
+  const executable = join(dir, "chrome");
+  writeFileSync(executable, `#!/bin/sh\nexec ${shellQuoted(process.execPath)} ${shellQuoted(script)} "$@"\n`, { mode: 0o755 });
+  return { dir, executable };
+}
+
+test("close returns only after Chrome and its helpers have exited, and then the profile is gone", async (t) => {
+  const tmp = privateTmp(t);
+  const fake = fakeChrome(t, CHROME_WITH_WRITING_HELPER);
+  const launched = await Browser.launch(fake.executable);
+  assert.equal(profilesIn(tmp).length, 1);
+  await launched.close();
+  assert.ok(existsSync(join(fake.dir, "helper-done")), "a Chrome helper was still writing when close returned");
+  assert.deepEqual(profilesIn(tmp), []);
+});
+
+test("a Chrome that exits before DevTools opens makes launch fail at once and leaves no profile", { timeout: 15000 }, async (t) => {
+  const tmp = privateTmp(t);
+  const fake = fakeChrome(t, CHROME_THAT_EXITS_EARLY);
+  await assert.rejects(Browser.launch(fake.executable), /Chrome exited \(3\):\nno display/);
+  assert.deepEqual(profilesIn(tmp), []);
+});
+
+test("a Chrome that exits while a helper still holds its stderr makes launch fail with its exit code as soon as stderr has drained", { timeout: 15000 }, async (t) => {
+  const tmp = privateTmp(t);
+  const fake = fakeChrome(t, CHROME_THAT_EXITS_LEAVING_A_HELPER);
+  try {
+    await assert.rejects(Browser.launch(fake.executable), (error) => {
+      assert.match(error.message, /^Chrome exited \(3\):\ncrashed\n/);
+      assert.ok(error.message.includes(`still running ${STDERR_DRAIN_MS} ms after`), `launch waits only for stderr to drain: ${error.message}`);
+      assert.match(error.message, /was left in place/);
+      return true;
+    });
+    assert.equal(profilesIn(tmp).length, 1, "the profile stays while a helper might still write into it");
+  } finally {
+    const pidFile = join(fake.dir, "helper-pid");
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+  }
+});
+
+test("a Chrome that can't be started makes launch fail with the spawn error and leaves no profile", async (t) => {
+  const tmp = privateTmp(t);
+  await assert.rejects(Browser.launch(join(tmp, "no-such-chrome")), { code: "ENOENT" });
+  assert.deepEqual(profilesIn(tmp), []);
+});

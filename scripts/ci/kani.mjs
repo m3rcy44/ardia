@@ -134,7 +134,7 @@ export function ciJobs(suites) {
   return [...jobs].map(([name, names]) => ({ name, suites: names.join(" ") }));
 }
 
-export function kaniCommand(suite, { harness, exact, targetDir = `target/kani/${suite.name}` } = {}) {
+export function kaniCommand(suite, { harness, exact, targetDir = suite.targetDir ?? `target/kani/${suite.name}` } = {}) {
   const filter = exact ? ["--exact", ...exact.flatMap((name) => ["--harness", name])] : harness ? ["--harness", harness] : [];
   if (suite.file) {
     return {

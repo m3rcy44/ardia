@@ -84,6 +84,10 @@ pub(crate) fn run_loop(
             let mut schedule = schedule_lock.lock();
             loop {
                 if schedule.stop {
+                    drop(schedule);
+                    if let Some(me) = engine.upgrade() {
+                        me.save_edits_as_the_loop_ends();
+                    }
                     return;
                 }
                 if schedule.running {

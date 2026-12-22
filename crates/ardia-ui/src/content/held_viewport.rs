@@ -374,7 +374,7 @@ impl BrowserWindowView {
             None => (active, self.prompt_page(c, page, active)),
         })
     }
-    pub(crate) fn zoom_page(&self, c: &Chrome, page: Rect, tab: &TabId, room: (f32, f32)) -> Rect {
+    pub(crate) fn pane_page(&self, c: &Chrome, page: Rect, tab: &TabId, room: (f32, f32)) -> Rect {
         let full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
         let split = !full && self.state.split_of(tab.as_str()).is_some();
         let Some(tab) = self.state.tab(tab.as_str()).filter(|_| split) else {

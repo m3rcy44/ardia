@@ -1,0 +1,18 @@
+id: compose-table-read-on-main
+language: rust
+severity: error
+message: "this reads the keyboard's compose table where it's called, so the window and its keys wait for the file: 35 ms the first time after a restart"
+note: "Hold a linux::compose::Compose instead. It reads the table once on a worker, and only a key pressed before the table is ready waits for it."
+files:
+  - third_party/gpui/gpui_linux/src/**
+  - crates/**
+ignores:
+  - third_party/gpui/gpui_linux/src/linux/compose.rs
+rule:
+  any:
+    - kind: scoped_identifier
+      has:
+        field: name
+        regex: '^new_from_(locale|buffer)$'
+    - kind: identifier
+      regex: '^xkb_compose_table_new_from_'

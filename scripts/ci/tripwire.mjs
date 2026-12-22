@@ -3,15 +3,18 @@
 //
 //   scripts/ci/tripwire.mjs build --out LIBRARY
 //   scripts/ci/tripwire.mjs selftest
+//   scripts/ci/tripwire.mjs unwatched LIBRARY…
 //   scripts/ci/tripwire.mjs symbols --manifest FILE --target DIR --out DIR
 //   scripts/ci/tripwire.mjs run --out DIR [--program NAME] [--all-threads] -- <command> [args…]
 //   scripts/ci/tripwire.mjs report --out DIR [--symbols DIR]… [--program NAME] [--under TEXT] [--top N] [--json FILE]
 //   scripts/ci/tripwire.mjs compare FILE FILE…
 //   scripts/ci/tripwire.mjs times [--top N] FILE
 //   scripts/ci/tripwire.mjs count --at TEXT [--at TEXT]… FILE…
-//   scripts/ci/tripwire.mjs check --baseline FILE [--write] FILE
+//   scripts/ci/tripwire.mjs check --baseline FILE FILE
+//   scripts/ci/tripwire.mjs check --baseline FILE --write FILE…
 //
 // build compiles scripts/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
+// unwatched names the C library calls a Linux library makes that may block and that the recorder doesn't watch.
 // symbols keeps the function names of the test binaries gpui-tests.py strips, by build ID, for report's --symbols.
 // run preloads it into the command and every program it starts; --program keeps one executable's recordings.
 // report --under keeps programs whose path contains TEXT. compare takes report's --json files of the same commit and
@@ -21,7 +24,9 @@
 // count adds up, for each of those files, the waits whose stack has a function containing every TEXT; guessed frames
 // don't count.
 // check takes one such file and fails on a wait the baseline doesn't list, and on a listed one that is gone, so the
-// baseline only shrinks. --write replaces the baseline with this run's list.
+// baseline only shrinks. A listed wait for another of our own threads may be absent, because it happens only when that
+// thread is late. --write replaces the baseline with the list these runs agree on, and refuses when they differ in more
+// than such waits. Give it runs of one commit from three machines or more.
 // --all-threads is for libtest, which runs each test on a thread of its own.
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -31,7 +36,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
+import { agreedLines, checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { Namer, RECORDER, kindOf, namedWaits, openTripwire, readTripwire, recordings } from "../lib/tripwire.mjs";
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../tripwire");
@@ -55,6 +60,37 @@ export function build(out) {
   const done = spawnSync("cc", [...shared, ...flags, "-o", resolve(out), file, "recorder.c", ...libraries], { cwd: source, stdio: ["ignore", "inherit", "inherit"] });
   if (done.status !== 0) throw new Error("compiling the recorder failed");
   return resolve(out);
+}
+
+const mayBlock = new RegExp(
+  `^(__)?(${[
+    "[lf]?x?l?stat(at)?(64)?", "fxstat(at)?(64)?", "statx", "f?statv?fs(64)?", "open(at)?(64|_2)?", "creat(64)?", "fopen(64)?", "freopen(64)?", "p?(read|write)v?(64)?(v2)?", "(read|pread|pread64|recv|poll|readlink|realpath)_chk",
+    "fsync", "fdatasync", "sync(fs|_file_range)?", "msync", "f?truncate(64)?", "posix_fallocate(64)?", "fallocate(64)?", "(un|sym)?link(at)?", "rename(at2?)?", "mkdir(at)?", "rmdir", "remove", "mkd?o?s?temp(64)?", "f?chmod(at)?", "[lf]?chown(at)?", "f?utimes?", "futimens", "utimensat", "f?access(at)?", "eaccess", "readlink(at)?", "realpath", "opendir", "readdir(64)?", "scandir(64)?",
+    "p?poll", "epoll_p?wait2?", "p?select", "recv(from|m?msg)?", "send(to|m?msg)?", "connect", "accept4?", "getaddrinfo", "gethostby\\w+",
+    "wait(pid|id|3|4)?", "(u|nano|clock_nano)?sleep", "sem_(timed|clock)?wait", "pthread_join", "pthread_(timed|clock)join_np", "pthread_cond_(timed|clock)?wait", "pthread_mutex_(timed|clock)?lock",
+    "v?fork", "posix_spawnp?", "pidfd_spawnp?", "system", "popen", "splice", "sendfile(64)?", "copy_file_range", "flock", "lockf(64)?", "syscall",
+  ].join("|")})$`,
+);
+
+export const unwatched = (called, watched) => [...called].filter((name) => mayBlock.test(name) && !watched.has(name)).sort();
+
+function dynamicNames(library, which) {
+  const listed = spawnSync("nm", ["-D", which, "--format=posix", library], { encoding: "utf8", maxBuffer: 1 << 28 });
+  if (listed.status !== 0) throw new Error(`nm couldn't read ${library}: ${listed.stderr.trim()}`);
+  return new Set(listed.stdout.split("\n").filter(Boolean).map((line) => line.split(/[ @]/)[0]));
+}
+
+function printUnwatched({ files }) {
+  const folder = mkdtempSync(join(tmpdir(), "tripwire-"));
+  try {
+    const watched = dynamicNames(build(join(folder, "tripwire.so")), "--defined-only");
+    const missed = files.flatMap((file) => unwatched(dynamicNames(file, "--undefined-only"), watched).map((name) => `${file.split("/").pop()}: ${name}`));
+    for (const line of missed) console.log(`::error::the recorder doesn't watch a call that may block, so its waits would be missing from the list. ${line}`);
+    if (!missed.length) console.log(`PASS  every C library call that may block is watched in ${files.map((file) => file.split("/").pop()).join(", ")}`);
+    return missed.length ? 1 : 0;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 export function recorderEnv(library, folder, { program, allThreads = false } = {}, base = process.env, platform = process.platform) {
@@ -85,6 +121,7 @@ export function selftestProblems(waits, [before, afterWorker, end]) {
   expect("process", "fork", "wait_for_a_program");
   expect("process", "waitpid", "wait_for_a_program");
   expect("semaphore", "sem_wait", "wait_for_a_semaphore");
+  expect("file", "fstatat", "check_a_file_the_old_way", "probe");
   expect("file", "stat", "main", "/no/such/file");
   expect("file", "stat", "look_inside_a_callback", "/no/such/callback");
   const pause = waits.find((wait) => wait.kind === "sleep");
@@ -106,6 +143,7 @@ const selftestOrder = [
   ["wait_for_a_lock", "futex"],
   ["wait_for_a_program", "fork", "waitpid"],
   ["wait_for_a_semaphore", "sem_wait"],
+  ["check_a_file_the_old_way", "fstatat"],
   ["first_site", "stat"],
   ["second_site", "stat"],
   ["look_inside_a_callback", "stat"],
@@ -300,22 +338,33 @@ export function countAt(waits, texts) {
   return waits.filter(under).reduce((sum, { count }) => sum + count, 0);
 }
 
-function check({ files: [file], baseline, write }) {
-  const waits = readReport(file);
-  const list = listOf(waits);
+function writeBaseline({ files, baseline }) {
+  const lists = files.map((file) => recorded(file, listOf(readReport(file))));
+  const { lines, differing } = agreedLines(lists);
+  for (const { line, counts } of differing) console.log(`DIFFERS  ${counts.join(" ")}\t${line}`);
+  if (differing.length) return 1;
+  writeFileSync(baseline, `${lines.join("\n")}\n`);
+  console.log(`wrote ${lines.length} lines to ${baseline}`);
+  return 0;
+}
+
+function recorded(file, list) {
   if (list.size === 0) throw new Error(`${file} lists no waits at all, so nothing was recorded`);
-  if (write) {
-    writeFileSync(baseline, `${[...list.keys()].sort().join("\n")}\n`);
-    console.log(`wrote ${list.size} lines to ${baseline}`);
-    return 0;
-  }
-  const { added, gone } = checkBaseline(readBaseline(readFileSync(baseline, "utf8")), list);
+  return list;
+}
+
+function check({ files, baseline, write }) {
+  if (write) return writeBaseline({ files, baseline });
+  const [file] = files;
+  const waits = readReport(file);
+  const list = recorded(file, listOf(waits));
+  const { added, gone, unseen } = checkBaseline(readBaseline(readFileSync(baseline, "utf8")), list);
   for (const line of added) {
     const example = waits.find((wait) => listOf([wait]).has(line));
     console.log(`NEW   the main thread now waits here: ${line}\n      ${example.call} ${example.target}\n      ${example.stack.slice(0, 12).map(({ name }) => name).join("\n      < ")}`);
   }
   for (const line of gone) console.log(`GONE  take this line out of ${baseline}: ${line}`);
-  console.log(`${list.size} kinds of wait, ${added.length} new, ${gone.length} gone`);
+  console.log(`${list.size} kinds of wait, ${added.length} new, ${gone.length} gone, ${unseen.length} waits for our own threads not seen this time`);
   return added.length || gone.length ? 1 : 0;
 }
 
@@ -348,15 +397,16 @@ export function parseArgs(argv) {
       if (arg === "--symbols") options.symbols.push(value);
       else if (arg === "--at") options.at.push(value);
       else options[valued[arg]] = arg === "--top" ? Number(value) : value;
-    } else if (["compare", "check", "count", "times"].includes(action) && !arg.startsWith("-")) options.files.push(arg);
+    } else if (["compare", "check", "count", "times", "unwatched"].includes(action) && !arg.startsWith("-")) options.files.push(arg);
     else throw new UsageError(`unknown option ${arg}`);
   }
-  if (!["build", "selftest", "symbols", "run", "report", "compare", "check", "count", "times"].includes(action)) throw new UsageError("choose build, selftest, symbols, run, report, compare, check, count or times");
+  if (!["build", "selftest", "unwatched", "symbols", "run", "report", "compare", "check", "count", "times"].includes(action)) throw new UsageError("choose build, selftest, unwatched, symbols, run, report, compare, check, count or times");
   if (action === "compare" && options.files.length < 2) throw new UsageError("compare needs two files or more");
+  if (action === "unwatched" && !options.files.length) throw new UsageError("unwatched needs a library");
   if (action === "times" && options.files.length !== 1) throw new UsageError("times needs one file");
   if (action === "count" && !(options.at.length && options.files.length)) throw new UsageError("count needs --at and a file");
-  if (action === "check" && !(options.baseline && options.files.length === 1)) throw new UsageError("check needs --baseline and one file");
-  if (!["selftest", "compare", "check", "count", "times"].includes(action) && !options.out) throw new UsageError(`${action} needs --out`);
+  if (action === "check" && !(options.baseline && (options.write ? options.files.length : options.files.length === 1))) throw new UsageError("check needs --baseline and one file, or --write and one or more");
+  if (!["selftest", "unwatched", "compare", "check", "count", "times"].includes(action) && !options.out) throw new UsageError(`${action} needs --out`);
   if (action === "symbols" && !(options.manifest && options.target)) throw new UsageError("symbols needs --manifest and --target");
   if (action === "run" && options.command.length === 0) throw new UsageError("run needs -- and a command");
   return options;
@@ -373,6 +423,7 @@ async function main(argv) {
   if (options.action === "build") build(options.out);
   else if (options.action === "selftest") await selftest();
   else if (options.action === "symbols") keepSymbols(options);
+  else if (options.action === "unwatched") return printUnwatched(options);
   else if (options.action === "compare") return compare(options);
   else if (options.action === "check") return check(options);
   else if (options.action === "times") printTimes(options);

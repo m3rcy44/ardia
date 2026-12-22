@@ -53,6 +53,7 @@ import {
   linuxFamily,
   markdown,
   packagedResourcesHash,
+  openPage,
   parseArgs,
   permanentControlError,
   pollUntil,
@@ -1122,15 +1123,29 @@ for (const crashOn of ["Inspector.enable", "Page.navigate", "Runtime.evaluate"])
   });
 }
 
-test("a connected DevTools page that stops answering Runtime.evaluate can't hold a probe past the shared deadline", async () => {
+test("a connected DevTools page that stops answering Runtime.evaluate can't hold a probe past the shared deadline", { timeout: 60_000 }, async (t) => {
+  let now = Date.now();
+  const deadline = now + 25_000;
+  t.mock.method(Date, "now", () => now);
+  const waits = [];
+  const open = async (...where) => {
+    const page = await openPage(...where);
+    const ask = page.session.eval;
+    page.session.eval = (expression, { timeout }) => {
+      waits.push(timeout);
+      return ask(expression, { timeout: 20 }).finally(() => {
+        now += timeout;
+      });
+    };
+    return page;
+  };
   const devtools = await silentDevtools();
   const out = mkdtempSync(join(tmpdir(), "features-out-"));
-  const started = Date.now();
   try {
-    const verdict = await checkExtensionsPage({ cdpPort: devtools.port, out, deadline: started + 1500 });
-    const took = Date.now() - started;
+    const verdict = await checkExtensionsPage({ cdpPort: devtools.port, out, deadline, open });
     assert.ok(devtools.seen.includes("Runtime.evaluate"), `the probe reached the page (${devtools.seen.join(", ")})`);
-    assert.ok(took < 4000, `took ${took} ms, past the 1.5 s budget`);
+    assert.deepEqual(waits, [10_000, 10_000, 5_000], "the last wait is cut to what is left of the shared deadline");
+    assert.equal(now, deadline);
     assert.deepEqual([verdict.ok, verdict.symptom], [false, null]);
   } finally {
     await devtools.close();
@@ -1218,12 +1233,10 @@ for (const [label, page, check] of [
   test(`${label} ends its wait on the first probe instead of polling until the attempt times out`, async () => {
     const devtools = await silentDevtools({ answers: { ...shot, "Runtime.evaluate": { result: { value: page } } } });
     const out = mkdtempSync(join(tmpdir(), "features-out-"));
-    const started = Date.now();
     try {
-      const verdict = await check({ cdpPort: devtools.port, out, deadline: started + 30_000, attemptMs: 20_000, retryMs: 50 });
+      const verdict = await check({ cdpPort: devtools.port, out, deadline: Date.now() + 30_000, attemptMs: 20_000, retryMs: 50 });
       assert.deepEqual([verdict.ok, verdict.final], [false, true]);
       assert.equal(devtools.seen.filter((method) => method === "Runtime.evaluate").length, 1);
-      assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
     } finally {
       await devtools.close();
       rmSync(out, { recursive: true, force: true });
@@ -1233,13 +1246,20 @@ for (const [label, page, check] of [
 
 test("the extensions page probe ends at the shared deadline with no extra floor", async () => {
   const out = mkdtempSync(join(tmpdir(), "features-out-"));
-  const started = Date.now();
+  let asked = 0;
+  const refusing = http.createServer((req, res) => {
+    if (req.url === "/json/version") asked += 1;
+    res.writeHead(500).end();
+  });
+  await new Promise((done) => refusing.listen(0, "127.0.0.1", done));
   try {
-    const report = await runFeatureChecks({ control: { call: async () => [] }, cdpPort: 1, platform: "macos", out, only: ["extensions.page"], timeoutSeconds: 0.08 });
+    const report = await runFeatureChecks({ control: { call: async () => [] }, cdpPort: refusing.address().port, platform: "macos", out, only: ["extensions.page"], timeoutSeconds: 0.08 });
     assert.equal(report.results[0].status, "FAIL");
     assert.equal(report.results[0].symptom, null, "no DevTools is never the known symptom");
-    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    assert.ok(asked <= 2, `DevTools was asked ${asked} times, so the page was opened again after the deadline`);
   } finally {
+    refusing.closeAllConnections();
+    await new Promise((done) => refusing.close(done));
     rmSync(out, { recursive: true, force: true });
   }
 });

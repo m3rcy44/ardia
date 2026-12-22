@@ -326,6 +326,9 @@ The notes get a `## Faster` section only when the release is measurably faster: 
 moved (old, new, change) and one sentence naming the biggest win. A release that's the same within noise has no
 Faster section.
 
+Once the gate is done with the Mac, or on another one, run `node scripts/release/quick-profiles.mjs <candidate Ardia.app> <0.2.52 Ardia.app>`
+by hand (about 3 minutes, `--help`). Publish only on `PASSED`; `PROVES NOTHING` means run it again.
+
 ### 4c. The site's benchmarks: Ardia again, rivals kept (stable only)
 
 Measure the same build against the stored Dia and Helium rows, so ardia.dev's Benchmarks section and `/benchmarks`

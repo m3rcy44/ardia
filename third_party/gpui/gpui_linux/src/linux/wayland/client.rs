@@ -92,9 +92,10 @@ use super::{
 use crate::fast::click_count::ClickCount;
 use crate::linux::{
     LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
-    cursor_style_to_icon_names, get_xkb_compose_state, keystroke_from_xkb,
-    keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    read_fd_with_timeout, reveal_path_internal,
+    compose::Compose,
+    cursor_style_to_icon_names, keystroke_from_xkb, keystroke_underlying_dead_key,
+    modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
+    reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -400,7 +401,7 @@ pub(crate) struct WaylandClientState {
     output_globals: HashMap<u32, ObjectId>,
     keyboard_layout: LinuxKeyboardLayout,
     keymap_state: Option<xkb::State>,
-    compose_state: Option<xkb::compose::State>,
+    compose: Compose,
     drag: DragState,
     external_drag: Option<ExternalDrag>,
     click: ClickCount,
@@ -1322,7 +1323,7 @@ impl WaylandClientStatePtr {
         state.ime_waiting_for_host_release = false;
         state.repeat.current_id += 1;
         state.repeat.current_keycode = None;
-        if let Some(compose) = state.compose_state.as_mut() {
+        if let Some(compose) = state.compose.loaded() {
             compose.reset();
         }
         state.pre_edit_text = None;
@@ -1597,7 +1598,7 @@ impl WaylandClientStatePtr {
             let Some(window) = state.pending_keyboard_leave.take() else {
                 return;
             };
-            if let Some(ref mut compose) = state.compose_state {
+            if let Some(compose) = state.compose.loaded() {
                 compose.reset();
             }
             state.pre_edit_text.take();
@@ -2082,7 +2083,7 @@ impl WaylandConnection {
             common,
             keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
             keymap_state: None,
-            compose_state: None,
+            compose: Compose::load_and_follow_edits(),
             drag: DragState {
                 data_offer: None,
                 window: None,
@@ -3187,7 +3188,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
                 state.repeat.keymap_replaced();
                 state.keymap_state = Some(xkb::State::new(&keymap));
-                state.compose_state = get_xkb_compose_state(&xkb_context);
+                state.compose.keymap_changed();
                 drop(state);
 
                 this.handle_keyboard_layout_change();
@@ -3207,7 +3208,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     state.last_active_window = Some(window.clone());
                 }
                 if previous.is_some() {
-                    if let Some(ref mut compose) = state.compose_state {
+                    if let Some(compose) = state.compose.loaded() {
                         compose.reset();
                     }
                     state.pre_edit_text.take();
@@ -3366,7 +3367,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     wl_keyboard::KeyState::Pressed if !plan.modifier => {
                         let mut keystroke =
                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
-                        if let Some(mut compose) = state.compose_state.take() {
+                        if let Some(mut compose) = state.compose.take() {
                             compose.feed(keysym);
                             match compose.status() {
                                 xkb::Status::Composing => {
@@ -3404,7 +3405,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                 }
                                 _ => {}
                             }
-                            state.compose_state = Some(compose);
+                            state.compose.put_back(compose);
                         }
                         let input = PlatformInput::KeyDown(KeyDownEvent {
                             keystroke: keystroke.clone(),
@@ -3789,7 +3790,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 window.handle_ime(ImeInput::UnmarkText);
                                 state = client.borrow_mut();
                             } else if let (Some(text), Some(compose)) =
-                                (state.pre_edit_text.take(), state.compose_state.as_mut())
+                                (state.pre_edit_text.take(), state.compose.loaded())
                             {
                                 compose.reset();
                                 drop(state);

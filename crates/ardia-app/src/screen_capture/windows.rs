@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
+use crate::screen_capture::patience::draw_window;
 use crate::screen_capture::{
     DisplaySources, Listed, Shots, Thumb, screen_title, source_number, thumb_from_bgra, thumb_size,
 };
@@ -407,7 +408,107 @@ fn answers(window: HWND) -> bool {
 fn thumbnail(id: &str, width: f64) -> Option<Thumb> {
     match source_number(id)? {
         (SourceKind::Screen, number) => screen_thumbnail(number, width),
-        (SourceKind::Window, number) => window_thumbnail(number, width),
+        (SourceKind::Window, number) => {
+            draw_window(number, move || window_thumbnail(number, width))
+        }
         (SourceKind::Tab, _) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{LRESULT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetMessageW, MSG,
+        PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+        WM_CLOSE, WM_DESTROY, WM_PAINT, WM_PRINT, WM_PRINTCLIENT, WNDCLASSW, WS_POPUP, WS_VISIBLE,
+    };
+
+    use super::*;
+    use crate::screen_capture::patience::DRAW_WAIT;
+
+    unsafe extern "system" fn hangs_when_drawn(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe {
+            let released = GetWindowLongPtrW(window, GWLP_USERDATA);
+            match message {
+                WM_PRINT | WM_PRINTCLIENT | WM_PAINT if released != 0 => {
+                    WaitForSingleObject(released as *mut c_void, INFINITE);
+                }
+                WM_DESTROY => PostQuitMessage(0),
+                _ => {}
+            }
+            DefWindowProcW(window, message, wparam, lparam)
+        }
+    }
+
+    #[test]
+    fn a_window_that_hangs_while_it_draws_is_given_up_on() {
+        let released = unsafe { CreateEventW(null(), 1, 0, null()) } as isize;
+        let (made, shown) = channel();
+        let pump = std::thread::spawn(move || unsafe {
+            let name: Vec<u16> = "ArdiaHungPreview\0".encode_utf16().collect();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(hangs_when_drawn),
+                hInstance: GetModuleHandleW(null()),
+                lpszClassName: name.as_ptr(),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let window = CreateWindowExW(
+                0,
+                name.as_ptr(),
+                name.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                10,
+                10,
+                300,
+                200,
+                null_mut(),
+                null_mut(),
+                class.hInstance,
+                null(),
+            );
+            UpdateWindow(window);
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&message);
+            }
+            SetWindowLongPtrW(window, GWLP_USERDATA, released);
+            made.send(window as isize).unwrap();
+            while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        });
+        let window = shown.recv().unwrap();
+        let id = format!("window:{}:0", window as i32 as u32);
+
+        let started = Instant::now();
+        assert!(thumbnail(&id, 200.0).is_none());
+        let first = started.elapsed();
+        assert!(first < Duration::from_secs(10), "{first:?}");
+        assert!(first >= DRAW_WAIT, "the window never hung: {first:?}");
+        let again = Instant::now();
+        assert!(thumbnail(&id, 200.0).is_none());
+        assert!(again.elapsed() < DRAW_WAIT);
+
+        unsafe {
+            SetEvent(released as *mut c_void);
+            PostMessageW(window as HWND, WM_CLOSE, 0, 0);
+        }
+        pump.join().unwrap();
+        unsafe { CloseHandle(released as *mut c_void) };
     }
 }

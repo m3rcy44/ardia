@@ -38,10 +38,8 @@ use crate::look::{Look, ui_font};
 use crate::msg::{Emit, FindMsg, Msg, RenameTarget};
 use crate::ntp::new_tab_page;
 use crate::omnibox::{CommandPanel, PanelRequest};
-use crate::popovers::cast::cast_popover;
 use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
-use crate::popovers::extensions::extension_popup;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
 use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
@@ -5878,6 +5876,7 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
+        let controls_page = self.site_controls_page(&chrome, page);
         let presentation = crate::native_popover::present(
             &mut self.native_popovers,
             &chrome,
@@ -5885,7 +5884,7 @@ impl BrowserWindowView {
             crate::native_popover::Surface {
                 site: &self.site,
                 tab: active.as_ref().map(|tab| -> &Tab { tab }),
-                page,
+                page: controls_page,
                 sidebar_toggle,
             },
             window,
@@ -6591,10 +6590,7 @@ impl BrowserWindowView {
                         .chain(peek_tab.iter())
                         .any(|page| page.id == tab) =>
                 {
-                    this.children(
-                        cast_popover(&chrome, &tab, self.host.cast_panel(&tab).as_ref())
-                            .map(|picker| deferred(picker).with_priority(2)),
-                    )
+                    this.children(self.cast_layer(&chrome, page, &tab))
                 }
                 _ => this,
             })
@@ -6605,17 +6601,7 @@ impl BrowserWindowView {
                 |this, picker| this.child(deferred(picker).with_priority(2)),
             )
             .when_some(popup, |this, popup| {
-                let width = crate::scale::points(window.viewport_size().width);
-                this.child(
-                    deferred(extension_popup(
-                        &chrome,
-                        &popup,
-                        width,
-                        window.scale_factor(),
-                        popup_body,
-                    ))
-                    .with_priority(2),
-                )
+                this.child(self.extension_popup_layer(&chrome, page, &popup, popup_body, window))
             })
             .when(command_bar_open || catcher_occludes, |this| {
                 this.child(

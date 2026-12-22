@@ -44,6 +44,8 @@ done
 dpkg-query -W "${graphics[@]}"
 
 node scripts/ci/tripwire.mjs selftest | tail -1
+unwatched=0
+node scripts/ci/tripwire.mjs unwatched "$library" || unwatched=$?
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -104,11 +106,12 @@ if grep SystemPrompter "$out/$display.log" >/dev/null; then
 fi
 if [[ "$exact" != true ]]; then
   echo "::notice::This list was recorded with the nearest published engine, not this commit's own, so it isn't compared"
-  exit 0
+  exit "$unwatched"
 fi
 baseline="scripts/tripwire/baseline-$display.txt"
 if [[ ! -f "$baseline" ]]; then
   echo "::notice::There is no $baseline yet. This run's list is in the job's artifact."
-  exit 0
+  exit "$unwatched"
 fi
 node scripts/ci/tripwire.mjs check --baseline "$baseline" "$out/$display.jsonl"
+exit "$unwatched"

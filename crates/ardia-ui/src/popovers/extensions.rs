@@ -10,6 +10,7 @@ use gpui::{
 use crate::host_data::ExtensionPopupView;
 use crate::primitives::controls::{CardTone, card_surface};
 use crate::scale::px;
+use crate::site::seat::{PanelColumn, PanelPlace};
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 use ardia_theme::tokens::radius;
@@ -126,10 +127,10 @@ pub fn popup_origin(anchor: (f32, f32, f32, f32), width: f32, window_width: f32)
 
 pub fn fallback_anchor(
     layout: &crate::window::layout::ChromeLayout,
+    page: Rect,
     width: f32,
     window_width: f32,
 ) -> (f32, f32, f32, f32) {
-    let page = layout.page();
     let right = page.right() - panel::POPOVER_MARGIN;
     let (left, _) = popup_origin((right, page.y - POPUP_GAP, 0.0, 0.0), width, window_width);
     let edge =
@@ -182,6 +183,7 @@ pub(crate) fn popup_body(
 pub fn extension_popup(
     c: &Chrome,
     popup: &ExtensionPopupView,
+    column: PanelColumn,
     window_width: f32,
     window_scale: f32,
     body: Option<AnyElement>,
@@ -201,13 +203,13 @@ pub fn extension_popup(
                 crate::scale::points(bounds.size.height),
             )
         });
-    let anchor = live
-        .or_else(|| {
-            popup
-                .anchor
-                .map(|anchor| (anchor.x, anchor.y, anchor.w, anchor.h))
-        })
-        .unwrap_or_else(|| fallback_anchor(c.layout, width, window_width));
+    let clicked = live.or_else(|| {
+        popup
+            .anchor
+            .map(|anchor| (anchor.x, anchor.y, anchor.w, anchor.h))
+    });
+    let anchor =
+        clicked.unwrap_or_else(|| fallback_anchor(c.layout, column.page, width, window_width));
     let (left, top) = popup_origin(anchor, width, window_width);
     let top = fitted_top(top, height, c.layout.height);
     let height = fitted_height(height, top, c.layout.height);
@@ -236,12 +238,19 @@ pub fn extension_popup(
     } else {
         card.into_any_element()
     };
-    div()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .child(card)
-        .into_any_element()
+    let drop = if clicked.is_some() {
+        0.0
+    } else {
+        column.drop_from(top)
+    };
+    let place = PanelPlace {
+        left,
+        top,
+        drop,
+        bottom: c.layout.height - POPUP_EDGE,
+        from_right: true,
+    };
+    place.hold(card)
 }
 
 #[cfg(test)]

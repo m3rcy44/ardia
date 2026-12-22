@@ -1,4 +1,6 @@
 mod lifecycle;
+#[cfg(any(windows, test))]
+pub(crate) mod patience;
 mod previews;
 
 use std::collections::HashMap;

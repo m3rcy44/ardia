@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::busy_tabs::CpuReading;
 use crate::child_cpu::{argv_of, is_gpu_command, is_renderer_command};
@@ -13,12 +14,34 @@ struct Branch {
 
 const PROC_PPID_ONLY: u32 = 6;
 const MAX_CHILDREN: usize = 1024;
+const STOP_ASKING_AFTER: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Page,
+    Other,
+    Unread { since: Instant },
+}
 
 #[derive(Clone, Copy)]
 struct Known {
     started: u64,
     bsd_started: (u64, u64),
-    renderer: bool,
+    kind: Kind,
+}
+
+fn kind_of(before: Option<Kind>, now: Instant, read: impl FnOnce() -> Option<String>) -> Kind {
+    let since = match before {
+        Some(Kind::Unread { since }) => since,
+        Some(settled) => return settled,
+        None => now,
+    };
+    match read() {
+        Some(line) if is_renderer_command(&line) => Kind::Page,
+        Some(_) => Kind::Other,
+        None if now.saturating_duration_since(since) >= STOP_ASKING_AFTER => Kind::Other,
+        None => Kind::Unread { since },
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +213,7 @@ pub fn sample() -> Option<Vec<CpuReading>> {
         return Some(Vec::new());
     }
     let mut known = known().lock().ok()?;
+    let now = Instant::now();
     let mut alive = HashMap::new();
     let mut rows = Vec::new();
     for pid in pids {
@@ -199,27 +223,34 @@ pub fn sample() -> Option<Vec<CpuReading>> {
         if bsd.ppid != me {
             continue;
         }
-        if let Some(&cached) = known.get(&pid).filter(|k| k.bsd_started == bsd.started) {
-            if !cached.renderer {
+        let cached = known
+            .get(&pid)
+            .copied()
+            .filter(|k| k.bsd_started == bsd.started);
+        match cached {
+            Some(cached) if cached.kind == Kind::Other => {
                 alive.insert(pid, cached);
                 continue;
             }
-            let Some(usage) = rusage(pid) else {
-                continue;
-            };
-            if usage.ri_proc_start_abstime != cached.started {
+            Some(cached) if cached.kind == Kind::Page => {
+                let Some(usage) = rusage(pid) else {
+                    continue;
+                };
+                if usage.ri_proc_start_abstime != cached.started {
+                    continue;
+                }
+                alive.insert(pid, cached);
+                let ticks = usage.ri_user_time.wrapping_add(usage.ri_system_time);
+                rows.push(CpuReading {
+                    pid,
+                    started: cached.started as f64,
+                    cpu_ms: ticks as f64 * ticks_to_nanos() / 1_000_000.0,
+                });
                 continue;
             }
-            alive.insert(pid, cached);
-            let ticks = usage.ri_user_time.wrapping_add(usage.ri_system_time);
-            rows.push(CpuReading {
-                pid,
-                started: cached.started as f64,
-                cpu_ms: ticks as f64 * ticks_to_nanos() / 1_000_000.0,
-            });
-            continue;
+            _ => {}
         }
-        let renderer = command_line(pid).is_some_and(|line| is_renderer_command(&line));
+        let kind = kind_of(cached.map(|k| k.kind), now, || command_line(pid));
         let Some(usage) = rusage(pid) else {
             continue;
         };
@@ -235,10 +266,10 @@ pub fn sample() -> Option<Vec<CpuReading>> {
             Known {
                 started,
                 bsd_started: bsd.started,
-                renderer,
+                kind,
             },
         );
-        if !renderer {
+        if kind != Kind::Page {
             continue;
         }
         let ticks = usage.ri_user_time.wrapping_add(usage.ri_system_time);
@@ -258,6 +289,7 @@ pub fn sample_with_footprint() -> (Option<Vec<CpuReading>>, Option<u64>) {
     let Ok(mut known) = known().lock() else {
         return (None, process_tree_footprint_bytes());
     };
+    let now = Instant::now();
     let own = rusage(me).map(|usage| usage.ri_phys_footprint);
     let mut total = own.unwrap_or(0);
     let mut seen = HashSet::new();
@@ -274,10 +306,7 @@ pub fn sample_with_footprint() -> (Option<Vec<CpuReading>>, Option<u64>) {
             .get(&pid)
             .copied()
             .filter(|k| k.bsd_started == bsd.started);
-        let renderer = match cached {
-            Some(cached) => cached.renderer,
-            None => command_line(pid).is_some_and(|line| is_renderer_command(&line)),
-        };
+        let kind = kind_of(cached.map(|k| k.kind), now, || command_line(pid));
         let Some(usage) = rusage(pid) else {
             continue;
         };
@@ -295,22 +324,19 @@ pub fn sample_with_footprint() -> (Option<Vec<CpuReading>>, Option<u64>) {
                 depth: 1,
             });
         }
-        let started = match cached {
-            Some(cached) if cached.renderer && usage.ri_proc_start_abstime != cached.started => {
-                continue;
-            }
-            Some(cached) => cached.started,
-            None => usage.ri_proc_start_abstime,
-        };
+        let started = usage.ri_proc_start_abstime;
+        if cached.is_some_and(|k| k.kind == Kind::Page && k.started != started) {
+            continue;
+        }
         alive.insert(
             pid,
             Known {
                 started,
                 bsd_started: bsd.started,
-                renderer,
+                kind,
             },
         );
-        if renderer {
+        if kind == Kind::Page {
             let ticks = usage.ri_user_time.wrapping_add(usage.ri_system_time);
             rows.push(CpuReading {
                 pid,
@@ -386,6 +412,12 @@ fn add_descendants(total: &mut u64, seen: &mut HashSet<i32>, mut queue: VecDeque
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use super::{Kind, STOP_ASKING_AFTER, kind_of};
     use crate::child_cpu::{
         gpu_processes, process_tree_footprint_bytes, sample, sample_and_share_footprint,
         take_shared_footprint,
@@ -398,8 +430,83 @@ mod tests {
         assert!(process_tree_footprint_bytes().is_some_and(|bytes| bytes > 0));
     }
 
+    const PAGE: &str = "Ardia Helper --type=renderer";
+
+    #[test]
+    fn an_unreadable_command_line_is_asked_again_and_the_asking_ends() {
+        let start = Instant::now();
+        let unreadable = || None;
+        let page = || Some(PAGE.to_owned());
+        let never = || -> Option<String> { panic!("asked again") };
+
+        let first = kind_of(None, start, unreadable);
+        assert_eq!(first, Kind::Unread { since: start });
+        assert_eq!(kind_of(Some(first), start, page), Kind::Page);
+
+        let just_before = start + STOP_ASKING_AFTER - Duration::from_millis(1);
+        let still = kind_of(Some(first), just_before, unreadable);
+        assert_eq!(still, Kind::Unread { since: start });
+
+        let limit = start + STOP_ASKING_AFTER;
+        assert_eq!(kind_of(Some(still), limit, page), Kind::Page);
+        let settled = kind_of(Some(still), limit, unreadable);
+        assert_eq!(settled, Kind::Other);
+        assert_eq!(kind_of(Some(settled), limit, never), Kind::Other);
+        assert_eq!(kind_of(Some(Kind::Page), limit, never), Kind::Page);
+    }
+
+    static PAGES: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_page_first_sampled_while_it_was_starting_is_still_found() {
+        let _pages = PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+        let samplers: [fn(); 2] = [|| drop(sample()), || drop(super::sample_with_footprint())];
+        for sampler in samplers {
+            let stop = AtomicBool::new(false);
+            let started: Vec<_> = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        sampler();
+                    }
+                });
+                let started = (0..20)
+                    .map(|_| {
+                        Command::new("/bin/sh")
+                            .args(["-c", "read line", "sh", "--type=renderer"])
+                            .stdin(Stdio::piped())
+                            .spawn()
+                    })
+                    .collect();
+                stop.store(true, Ordering::Relaxed);
+                started
+            });
+            let mut pages: Vec<_> = started
+                .into_iter()
+                .map(|page| page.expect("a page starts"))
+                .collect();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let missed = loop {
+                let found = sample().expect("this process's children can be read");
+                let missed = pages
+                    .iter()
+                    .filter(|page| found.iter().all(|row| row.pid != page.id() as i32))
+                    .count();
+                if missed == 0 || Instant::now() >= deadline {
+                    break missed;
+                }
+                std::thread::yield_now();
+            };
+            for page in &mut pages {
+                let _ = page.kill();
+                let _ = page.wait();
+            }
+            assert_eq!(missed, 0, "pages never seen again");
+        }
+    }
+
     #[test]
     fn one_shared_pass_reads_the_same_tree_as_the_separate_probes_and_only_pages_are_rows() {
+        let _pages = PAGES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("5")
             .spawn()

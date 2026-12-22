@@ -1,0 +1,24 @@
+id: compose-table-read-on-main
+valid:
+  - |
+    fn connect() -> Keys {
+        Keys { compose: Compose::load() }
+    }
+  - |
+    fn keymap(context: &xkb::Context, fd: OwnedFd, size: usize) {
+        xkb::Keymap::new_from_fd(context, fd, size, FORMAT, FLAGS);
+    }
+invalid:
+  - |
+    fn keymap(state: &mut Keys, context: &xkb::Context, locale: &OsStr) {
+        state.table = xkb::compose::Table::new_from_locale(context, locale, FLAGS).ok();
+    }
+  - |
+    fn keymap(context: &xkb::Context, locale: &OsStr) {
+        let read = Table::new_from_locale;
+        read(context, locale, FLAGS);
+    }
+  - |
+    fn keymap(context: *mut xkb_context, locale: *const c_char) {
+        unsafe { xkb_compose_table_new_from_locale(context, locale, 0) };
+    }

@@ -18,6 +18,7 @@ pub mod policy;
 pub mod profile_sync;
 pub mod remote_tab;
 pub mod session_marks;
+mod setting_edits;
 pub mod store;
 pub mod summary;
 pub mod telemetry_events;
@@ -31,6 +32,8 @@ mod crash_tests;
 mod growth_invariants;
 #[cfg(test)]
 mod join_claims_tests;
+#[cfg(test)]
+mod main_handshake_tests;
 #[cfg(test)]
 mod phone_interop_tests;
 #[cfg(test)]
@@ -83,7 +86,7 @@ pub const CHAIN_OUTAGE: &str = "chainOutage";
 pub const RESEED_SCOPES: &str = "reseedScopes";
 pub const RESEED_CYCLE_OWED: &str = "reseedCycleOwed";
 pub const APP_SCOPE: &str = "app";
-pub const SETTING_EDITS_REFUSED: &str = "sync_setting_edits_refused";
+pub use setting_edits::SETTING_EDITS_REFUSED;
 pub const SYNC_FOLDERS_UNSUPPORTED: &str = "Sync folders need Ardia on macOS or Linux for now.";
 
 pub use policy::SyncPlatformPolicy;
@@ -108,21 +111,10 @@ pub struct Inner {
     pub status: EngineStatus,
 }
 
+use setting_edits::SettingEdits;
 use vault_parallel::{NextWake, Schedule};
 
 pub type StatusSink = Arc<dyn Fn(&SyncEngine) + Send + Sync>;
-
-type SettingEdit = Box<dyn FnOnce(&SyncEngine) -> bool + Send>;
-type SettingPreview = Box<dyn Fn(&mut summary::Published) + Send>;
-
-#[derive(Default)]
-struct SettingEdits {
-    queue: std::collections::VecDeque<(Option<SettingEdit>, SettingPreview)>,
-    draining: bool,
-    saved: u64,
-}
-
-const SETTING_EDITS_WAIT: Duration = Duration::from_secs(10);
 
 pub struct SyncEngine {
     inner: Mutex<Inner>,
@@ -174,6 +166,7 @@ struct TestHooks {
     vault_taken: Option<TestHook>,
     launch: Option<String>,
     monotonic: Option<fn() -> f64>,
+    settings_thread_refused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,7 +347,13 @@ impl SyncEngine {
             .filter(|waiting| *waiting)
             .and_then(|_| store::migrate::legacy_doc(fs.as_ref(), data_dir))
             .and_then(|doc| doc.device_id.filter(|_| doc.enabled))
-            .and_then(|device| outside.key_for(&device).map(|key| (device, key)));
+            .and_then(|device| {
+                outside
+                    .key_for(&device)
+                    .ok()
+                    .flatten()
+                    .map(|key| (device, key))
+            });
         let key_for = |device: &str| {
             prepared_key
                 .as_ref()
@@ -688,12 +687,14 @@ impl SyncEngine {
         let me = Arc::downgrade(self);
         let schedule = Arc::clone(&self.schedule);
         let wake = Arc::clone(&self.wake);
+        self.setting_edits.lock().looping = true;
         let spawned = std::thread::Builder::new().name("ardia-sync".into()).spawn(
             ardia_platform::scheduling::background(move || {
                 folder_news::run_loop(me, schedule, wake)
             }),
         );
         if let Err(problem) = spawned {
+            self.setting_edits.lock().looping = false;
             log::warn!("[sync] the sync thread couldn't start: {problem}");
         }
     }
@@ -773,12 +774,12 @@ impl SyncEngine {
             }
             settled &= !schedule.running;
         }
-        while (self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire))
+        while (self.setting_edits_underway() || self.stopping.load(Ordering::Acquire))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        settled &= !(self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire));
+        settled &= self.setting_edits_ended() && !self.stopping.load(Ordering::Acquire);
         let inner = self
             .inner
             .try_lock_for(deadline.saturating_duration_since(Instant::now()));
@@ -985,6 +986,7 @@ impl SyncEngine {
     }
 
     fn settle_settings_without_sync(&self) {
+        self.wake_for_edits_without_thread();
         let synced = {
             let doc = self.doc.lock();
             doc.enabled && doc.types.get("settings").copied().unwrap_or(false)
@@ -1124,76 +1126,6 @@ impl SyncEngine {
         }
     }
 
-    fn queue_setting_edit(
-        self: &Arc<Self>,
-        preview: impl Fn(&mut summary::Published) + Send + 'static,
-        edit: impl FnOnce(&SyncEngine, Option<choices::ChoiceAck>) -> bool + Send + 'static,
-        ack: Option<choices::ChoiceAck>,
-    ) {
-        let consent = ardia_telemetry::counts::consent_in_scope();
-        let edit = move |engine: &SyncEngine| {
-            let landed = edit(engine, ack);
-            if !landed {
-                ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
-            }
-            landed
-        };
-        let start = {
-            let mut edits = self.setting_edits.lock();
-            preview(&mut self.published.lock());
-            edits
-                .queue
-                .push_back((Some(Box::new(edit)), Box::new(preview)));
-            if edits.queue.len() > 1 {
-                ardia_telemetry::counts::count("sync_setting_edits_queued_behind");
-            }
-            !std::mem::replace(&mut edits.draining, true)
-        };
-        self.notify_sink();
-        if !start {
-            return;
-        }
-        let me = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-sync-settings".into())
-            .spawn(ardia_platform::scheduling::background(move || {
-                me.drain_setting_edits()
-            }));
-        if let Err(problem) = spawned {
-            log::warn!("[sync] the sync setting couldn't be saved in the background: {problem}");
-            self.drain_setting_edits();
-        }
-    }
-
-    fn drain_setting_edits(&self) {
-        loop {
-            let edit = {
-                let mut edits = self.setting_edits.lock();
-                match edits.queue.front_mut() {
-                    Some((edit, _)) => edit.take(),
-                    None => {
-                        edits.draining = false;
-                        self.setting_edits_settled.notify_all();
-                        return;
-                    }
-                }
-            };
-            #[cfg(test)]
-            let held = self.hooks.lock().setting_edit_held.take();
-            #[cfg(test)]
-            held.into_iter().for_each(|held| held());
-            if let Some(edit) = edit {
-                let _ = edit(self);
-            }
-            {
-                let mut edits = self.setting_edits.lock();
-                edits.queue.pop_front();
-                edits.saved += 1;
-            }
-            self.publish(None);
-        }
-    }
-
     pub fn queue_type_synced(self: &Arc<Self>, data_type: &str, on: bool) {
         self.queue_type_synced_then(data_type, on, None);
     }
@@ -1272,21 +1204,6 @@ impl SyncEngine {
         });
     }
 
-    fn setting_edits_saved(&self) -> bool {
-        let deadline = Instant::now() + SETTING_EDITS_WAIT;
-        let mut edits = self.setting_edits.lock();
-        while edits.draining {
-            if self
-                .setting_edits_settled
-                .wait_until(&mut edits, deadline)
-                .timed_out()
-            {
-                return !edits.draining;
-            }
-        }
-        true
-    }
-
     fn cycle(&self, retiring: bool, force_passwords: bool) {
         if !retiring && self.stopping.load(Ordering::Acquire) {
             return;
@@ -1296,6 +1213,7 @@ impl SyncEngine {
         if self.inner.lock().writer.take_broken() == Some(CommitError::Stale) {
             self.reload_from_head();
         }
+        self.drain_edits_without_thread();
         if !self.setting_edits_saved() {
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),

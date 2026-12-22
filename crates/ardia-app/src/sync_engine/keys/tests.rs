@@ -1,6 +1,6 @@
 use super::*;
 use crate::os_secrets::sealed_folder::{MixingSealer, Sealer};
-use crate::platform::sync_key_adoption::{AdoptingKeyStore, SecureKeyStore};
+use crate::platform::sync_key_adoption::AdoptingKeyStore;
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
@@ -75,18 +75,12 @@ struct Refusing {
     read_fails: bool,
 }
 
-impl SecureKeyStore for Refusing {
+impl KeyStore for Refusing {
     fn lookup(&self, _account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         if self.read_fails {
             return Err("temporarily locked".into());
         }
         Ok(None)
-    }
-}
-
-impl KeyStore for Refusing {
-    fn load(&self, _account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        None
     }
 
     fn save(&self, _secret: &[u8], _account: &str) -> bool {
@@ -139,7 +133,13 @@ fn a_failed_secure_read_never_migrates_an_older_plaintext_key() {
     assert!(legacy.save(&[4u8; 32], "DEVICE3"));
     let adopting = AdoptingKeyStore::new(Box::new(Refusing { read_fails: true }), dir.path());
     assert!(adopting.load("DEVICE3").is_none());
+    assert!(
+        adopting.lookup("DEVICE3").is_err(),
+        "not the same as no key"
+    );
     assert_eq!(legacy.load("DEVICE3").unwrap().as_slice(), &[4u8; 32]);
+    adopting.delete("DEVICE3");
+    assert!(adopting.lookup("DEVICE3").is_err(), "still can't tell");
 }
 
 fn earlier_app_key(dir: &Path, account: &str, secret: &[u8], test_instance: bool) -> PathBuf {

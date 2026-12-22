@@ -583,7 +583,7 @@ fn the_extension_popup_fallback_clears_the_plate_where_it_is_finally_drawn() {
         }
         let case = format!("{desktop}, side panel {panel} pt");
         let plate = page_corner_plate(&layout).unwrap_or_else(|| panic!("{case}: a plate"));
-        let anchor = fallback_anchor(&layout, width, window);
+        let anchor = fallback_anchor(&layout, layout.page(), width, window);
         let (left, top) = popup_origin(anchor, width, window);
         let entering = Rect::new(
             left,
@@ -715,7 +715,7 @@ fn a_tall_extension_popup_lowered_under_the_plate_keeps_its_bottom_in_a_short_wi
     layout.height = 400.0;
     let (width, height) = (320.0, 360.0);
     let (_, top) = popup_origin(
-        fallback_anchor(&layout, width, layout.width),
+        fallback_anchor(&layout, layout.page(), width, layout.width),
         width,
         layout.width,
     );

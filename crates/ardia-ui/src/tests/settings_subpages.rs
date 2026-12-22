@@ -677,6 +677,50 @@ fn open_address(
 }
 
 #[gpui::test]
+fn the_address_buttons_stay_in_the_dialog_and_the_focused_row_in_view(cx: &mut TestAppContext) {
+    let sizes = [
+        crate::settings::SETTINGS_SIZE,
+        crate::settings::SETTINGS_MIN_SIZE,
+    ];
+    for [width, height] in sizes {
+        let (host, handle) = address_editor(cx);
+        let visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        type_a_name(cx, handle, "Ada");
+        host.refuse_settings("SaveAddress", "the change wasn't saved");
+        for refused in [false, true] {
+            if refused {
+                send(cx, handle, "settings:sub:sheetSave");
+            }
+            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+            visual.run_until_parked();
+            let dialog = visual.debug_bounds("address-sheet").expect("the dialog");
+            let save = visual.debug_bounds("sub-sheet-save").expect("Save");
+            assert!(
+                save.bottom() < dialog.bottom() && dialog.bottom() <= gpui::px(height),
+                "{height} refused {refused}: {save:?} in {dialog:?}"
+            );
+        }
+        let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
+        for row in (0..fields.len()).chain((0..fields.len()).rev()) {
+            handle.with_view(cx, |_, window, cx| {
+                window.activate_window();
+                window.focus(&gpui::Focusable::focus_handle(&fields[row], cx), cx)
+            });
+            cx.run_until_parked();
+            let rows = handle.read_view(cx, |view, _| view.sub.address_rows.clone());
+            let drawn = rows.bounds_for_item(row).expect("a row") + rows.offset();
+            let shown = rows.bounds();
+            let frame = gpui::px(crate::primitives::tokens::THICK_HAIRLINE);
+            assert!(
+                drawn.top() >= shown.top() && drawn.bottom() <= shown.bottom() + frame,
+                "{height} row {row}: {drawn:?} in {shown:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn an_address_that_was_not_saved_keeps_the_editor_and_what_was_typed(cx: &mut TestAppContext) {
     let (host, handle) = address_editor(cx);
     type_a_name(cx, handle, "Ada");

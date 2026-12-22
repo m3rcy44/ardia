@@ -50,6 +50,22 @@ NAMED void wait_for_a_file(const char *path) {
   close(fd);
 }
 
+#ifdef __x86_64__
+#define OLD_STAT_VERSION 1
+#else
+#define OLD_STAT_VERSION 0
+#endif
+
+NAMED void check_a_file_the_old_way(const char *path) {
+  struct stat info;
+#ifdef __linux__
+  int (*old)(int, int, const char *, struct stat *, int) = (int (*)(int, int, const char *, struct stat *, int))dlsym(RTLD_DEFAULT, "__fxstatat");
+  if (!old || old(OLD_STAT_VERSION, AT_FDCWD, path, &info, 0)) abort();
+#else
+  if (fstatat(AT_FDCWD, path, &info, 0)) abort();
+#endif
+}
+
 NAMED void wait_for_a_condition(void) {
   pthread_t thread;
   pthread_mutex_lock(&mutex);
@@ -142,6 +158,7 @@ int main(int count, char **arguments) {
   wait_for_a_program();
   usleep(20000);
   wait_for_a_semaphore();
+  check_a_file_the_old_way(arguments[1]);
   if (stat("/no/such/file", &info) == 0) return 66;
   call_library(arguments[2], "first_site");
   call_library(arguments[3], "second_site");

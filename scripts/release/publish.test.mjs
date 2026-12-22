@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const publish = join(root, ".claude/skills/release/scripts/publish.sh");
+const deadline = join(root, "scripts/agent/deadline");
 const releases = "https://github.com/ardia-browser/ardia/releases/download";
 const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 
@@ -112,11 +113,10 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
   for (const name of [`${stem}.dmg`, `${stem}.zip`, `${stem}-symbols.tar.xz`, `${stem}-uuids.txt`, "release-notes.md"]) writeFileSync(join(dist, name), "x");
   writeFileSync(join(dist, `appcast${suffix(arch)}.xml`), feed([item(version, 30, version.includes("-nightly.") ? "nightly" : null, `${stem}.zip`)]));
   const run = (extra = [], env = {}) => {
-    const result = spawnSync(publish, [version, ...extra], {
+    const result = spawnSync(deadline, ["--timeout", "180", "--", "env", `PATH=${bin}:${process.env.PATH}`, publish, version, ...extra], {
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
         STUB_STATE: state,
         RELEASE_DIST: dist,
         ARDIA_ARCH: arch,
@@ -366,9 +366,8 @@ function publishBoth(t, failure = "") {
   const barrier = `
 arrive() { touch "$STUB_STATE/$1"; }
 await_marker() {
-  local deadline=$((SECONDS + 10))
   until [ -f "$STUB_STATE/$1" ]; do
-    if [ "$SECONDS" -ge "$deadline" ]; then echo "missing $1" >&2; exit 1; fi
+    [ -d "$STUB_STATE" ] || exit 1
     /bin/sleep 0.02
   done
 }
@@ -408,10 +407,10 @@ echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"
     GITHUB_OUTPUT: output, PUBLISH_INTEL_DIST: intel.dist, STUB_TAG: "1", PUBLISH_LOCK: "", FAIL: failure,
   });
   const log = result.out + result.err;
+  assert.notEqual(result.status, 124, log);
   assert.deepEqual(readFileSync(join(arm.state, "lock"), "utf8").trim().split("\n"), [
     "0123456789abcdef0123456789abcdef01234567:refs/heads/release-lock", ":refs/heads/release-lock",
   ], log);
-  assert.doesNotMatch(log, /missing (uploading|polling|intel)/);
   return { ...result, log, output: readFileSync(output, "utf8"), calls: readFileSync(join(arm.state, "curl.log"), "utf8") };
 }
 

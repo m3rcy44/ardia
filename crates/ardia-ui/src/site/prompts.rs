@@ -709,7 +709,7 @@ pub fn engine_offer_prompt(
 
 pub fn blocked_popups_prompt(
     c: &Chrome,
-    place: &PromptPlace,
+    place: crate::site::seat::PanelPlace,
     tab: &TabId,
     popups: &[BlockedPopupItem],
 ) -> Option<AnyElement> {
@@ -768,15 +768,19 @@ pub fn blocked_popups_prompt(
         .children(more)
         .into_any_element();
     let popover = prompt_popover(c, "blocked-popups", BLOCKED_POPUPS_WIDTH, content, None);
-    Some(placed(
-        "site-blocked-popups",
-        place.at(PageSurface::SiteButton, BLOCKED_POPUPS_WIDTH),
-        crate::primitives::appear::rise(
-            gpui::ElementId::Name(format!("popups:{}", first.id).into()),
-            popover,
-            PROMPT_RISE,
+    let card = crate::primitives::appear::rise(
+        gpui::ElementId::Name(format!("popups:{}", first.id).into()),
+        popover,
+        PROMPT_RISE,
+    );
+    Some(
+        place.hold(
+            div()
+                .id("site-blocked-popups")
+                .debug_selector(|| "site-blocked-popups".into())
+                .child(card),
         ),
-    ))
+    )
 }
 
 fn signal(c: &Chrome, level: i32) -> AnyElement {

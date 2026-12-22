@@ -39,9 +39,20 @@ pub fn hex_decode(text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 }
 
 pub trait KeyStore: Send + Sync {
-    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>>;
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
     fn save(&self, secret: &[u8], account: &str) -> bool;
     fn delete(&self, account: &str);
+
+    fn reachable(&self, _account: &str) -> bool {
+        true
+    }
+
+    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+        self.lookup(account)
+            .inspect_err(|problem| log::warn!("[sync] the sync key couldn't be read: {problem}"))
+            .ok()
+            .flatten()
+    }
 }
 
 pub struct FileKeyStore {
@@ -61,11 +72,13 @@ impl FileKeyStore {
 }
 
 impl KeyStore for FileKeyStore {
-    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        crate::store::durable::read_capped(&self.path(account)?, MAX_KEY_FILE)
-            .ok()
-            .flatten()
-            .map(Zeroizing::new)
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let Some(path) = self.path(account) else {
+            return Ok(None);
+        };
+        crate::store::durable::read_capped(&path, MAX_KEY_FILE)
+            .map(|stored| stored.map(Zeroizing::new))
+            .map_err(|problem| problem.to_string())
     }
 
     fn save(&self, secret: &[u8], account: &str) -> bool {

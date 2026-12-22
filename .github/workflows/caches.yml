@@ -158,10 +158,18 @@ jobs:
           --newest-only nextest-v1-Linux-X64-
           --newest-only nextest-v1-macOS-ARM64-
           --newest-only nextest-v1-Windows-X64-
+          --prefer-main kani-tool-v1-
           --newest-only kani-tool-v1-
+          --prefer-main kani-cargo-v1-
           --newest-only kani-cargo-v1-
+          --main-only kani-target-v1-
+          --prefer-main kani-target-v1-
+          --newest-only kani-target-v1-Linux-X64-state-
+          --prefer-main pdd-kit-verus-v1-Linux-X64-
           --newest-only pdd-kit-verus-v1-Linux-X64-
+          --prefer-main verus-cargo-v1-Linux-X64-
           --newest-only verus-cargo-v1-Linux-X64-
+          --prefer-main verus-target-v1-Linux-X64-
           --newest-only verus-target-v1-Linux-X64-
           --drop-prefix linux-tools-v1-
           --main-only linux-tools-v2-main-full-

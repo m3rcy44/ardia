@@ -16,6 +16,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
+#include "chrome/browser/ardia/ac_console_allowance.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -164,7 +165,8 @@ class TabDiagnostics : public content::WebContentsObserver,
  public:
   ~TabDiagnostics() override = default;
 
-  base::DictValue Read(uint64_t since) const {
+  base::DictValue Read(uint64_t since) {
+    NoteLeftOut();
     base::DictValue out;
     out.Set("console", Merged(important_console_, other_console_, since));
     out.Set("network", Merged(failed_network_, other_network_, since));
@@ -204,6 +206,15 @@ class TabDiagnostics : public content::WebContentsObserver,
       int32_t line_no,
       const std::u16string& source_id,
       const std::optional<std::u16string>& untrusted_stack_trace) override {
+    const bool important =
+        log_level == blink::mojom::ConsoleMessageLevel::kWarning ||
+        log_level == blink::mojom::ConsoleMessageLevel::kError;
+    ardia::ConsoleAllowance& allowance =
+        important ? important_allowance_ : other_allowance_;
+    if (!allowance.Take(base::TimeTicks::Now())) {
+      return;
+    }
+    NoteLeftOut();
     if (!Recordable(source_frame)) {
       return;
     }
@@ -217,9 +228,6 @@ class TabDiagnostics : public content::WebContentsObserver,
     if (clipped) {
       entry.Set("clipped", true);
     }
-    const bool important =
-        log_level == blink::mojom::ConsoleMessageLevel::kWarning ||
-        log_level == blink::mojom::ConsoleMessageLevel::kError;
     Record(important ? important_console_ : other_console_, std::move(entry));
   }
 
@@ -302,6 +310,21 @@ class TabDiagnostics : public content::WebContentsObserver,
 
   void WasDiscarded() override { ClearBefore(next_seq_); }
 
+  void NoteLeftOut() {
+    const uint64_t left_out =
+        important_allowance_.TakeLeftOut() + other_allowance_.TakeLeftOut();
+    if (left_out == 0) {
+      return;
+    }
+    Record(important_console_,
+           base::DictValue()
+               .Set("level", "warning")
+               .Set("message", ardia::LeftOutConsoleText(left_out))
+               .Set("source", "")
+               .Set("line", 0)
+               .Set("frame", "main"));
+  }
+
   void Record(Ring& ring, base::DictValue entry) {
     const uint64_t seq = next_seq_++;
     entry.Set("seq", SeqValue(seq));
@@ -311,6 +334,8 @@ class TabDiagnostics : public content::WebContentsObserver,
 
   uint64_t next_seq_ = 1;
   uint64_t cleared_before_ = 1;
+  ardia::ConsoleAllowance important_allowance_;
+  ardia::ConsoleAllowance other_allowance_;
   Ring important_console_{kImportantConsoleCap};
   Ring other_console_{kOtherConsoleCap};
   Ring failed_network_{kFailedNetworkCap};

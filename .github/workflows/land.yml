@@ -3,32 +3,6 @@ name: Land
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
-  workflow_run:
-    types: [in_progress, completed]
-    workflows:
-      - Arch repository
-      - Checks
-      - CLA
-      - Conventions
-      - Discord bot
-      - Engine CI
-      - Engine series
-      - GPUI
-      - Kani
-      - Linux
-      - Linux engine fixtures
-      - Merge check
-      - Mobile core
-      - Perf gate tests
-      - Rust
-      - Verus
-      - Vouch
-      - Windows
-      - Windows engine inputs
-  check_run:
-    types: [rerequested, completed]
-  issue_comment:
-    types: [created, edited]
   schedule:
     - cron: "4-59/15 * * * *"
   workflow_dispatch:
@@ -56,16 +30,9 @@ jobs:
       statuses: read
       contents: read
     if: >-
-      (github.event_name != 'pull_request_target' ||
-       (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-       contains(fromJSON('["land","hold","codex-waived","ui-approved","vouch:trusted","vouch:unvouched","vouch:denounced"]'), github.event.label.name)) &&
-      (github.event_name != 'workflow_run' ||
-       ((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target') &&
-        (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1))) &&
-      (github.event_name != 'check_run' ||
-       (!contains(fromJSON('["github-actions","coderabbitai","greptile-apps","blacksmith-sh"]'), github.event.check_run.app.slug) && github.event.check_run.head_sha != '')) &&
-      (github.event_name != 'issue_comment' ||
-       (github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'land') && github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+      github.event_name != 'pull_request_target' ||
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+      contains(fromJSON('["land","hold","codex-waived","ui-approved","vouch:trusted","vouch:unvouched","vouch:denounced"]'), github.event.label.name)
     concurrency:
       group: land-gate
       cancel-in-progress: false

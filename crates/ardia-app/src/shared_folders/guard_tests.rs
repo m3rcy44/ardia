@@ -106,7 +106,7 @@ fn hold_sync_doc(dir: &Path) -> std::sync::mpsc::Sender<()> {
     );
     let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let _ = released.recv_timeout(Duration::from_secs(5));
+        let _ = released.recv();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline
             && std::fs::symlink_metadata(&doc).is_ok_and(|m| m.file_type().is_fifo())
@@ -178,6 +178,28 @@ fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
     mac.pump();
     assert!(mac.has_group(), "Cancel keeps the group");
     assert!(mac.bound(), "Cancel keeps the folder");
+    mac.app.begin_shutdown();
+}
+
+#[test]
+fn shared_folders_run_and_can_be_removed_without_the_sync_engine() {
+    script(true);
+    let (mac, release) = mac("guard-alone", true);
+    let folders = SharedFolders::new(
+        mac._data.path(),
+        true,
+        mac.app.store.clone(),
+        mac.app.weak(),
+    );
+    crate::sync_engine::ui_bridge::start_shared_folders(&mac.app, folders);
+    assert!(mac.bound());
+    let _ = mac.app.dispatch_action(Action::DeleteGroup {
+        group: mac.group.clone(),
+    });
+    mac.pump_until(|_| asked() == 1);
+    mac.pump_until(|mac| !mac.has_group() && !mac.bound());
+    assert!(crate::sync_engine::ui_bridge::running(&mac.app).is_none());
+    drop(release);
     mac.app.begin_shutdown();
 }
 

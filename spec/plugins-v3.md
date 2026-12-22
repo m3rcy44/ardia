@@ -74,7 +74,9 @@ plugin still on its manifest 2 copy, on or off, and records the version whose pl
 `PluginsV3/browser-upgrade.json`. No step of it turns a plugin off: only your switch or an uninstall
 does (`scripts/gpui-invariants.test.mjs` checks the update paths). The first launch of a build with
 this pass turns an installed Command Line on, with control, exactly once; turning it off afterwards
-stays off, and Ardia never installs it for you.
+stays off, and Ardia never installs it for you. It records the step before it turns anything on and
+keeps a backup of the record. A damaged record, or a backup without one, counts as already done, so
+a lost file never undoes your Off.
 
 - Nothing runs until the user turns the plugin on. Once enabled, a plugin runs trusted with full
   direct access to every host module (`ardia/fs`, `ardia/net`, `ardia/process`, `ardia/browser`,
@@ -107,7 +109,7 @@ stays off, and Ardia never installs it for you.
 | `ardia/process` | `spawn(command, args, { cwd, env, pty, cols, rows })`, `write`, `closeStdin`, `kill`, `resize`, `list`; events `output`, `exit`. Login `PATH`. Process groups + watchdog (macOS, Linux; plus `PR_SET_PDEATHSIG` on Linux), `KILL_ON_JOB_CLOSE` job objects (Windows). PTY on macOS and Linux. |
 | `ardia/fs` | `pickFile`, `saveFile`, `printFile`, `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
 | `ardia/net` | `fetchToFile`, streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `closed`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
-| `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. Local-only and excluded from Ardia Sync by default. |
+| `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. If `kv.json` can't be read, calls fail and nothing is replaced. If it is damaged, storage starts empty and the damaged file is kept beside it as `kv-unreadable-*.json` (newest three, outside the storage limit) until `clear` or the profile is deleted. Local-only and excluded from Ardia Sync by default. |
 | `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
 | `ardia/clipboard` | `readText`, `writeText`; a private clipboard for hidden and scratch instances. |
 | `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Workers run with a 512 MB heap, 10 s turn budget, and 16 MB messages, and can import `ardia/worker/self`, `ardia/storage`, `ardia/process`, `ardia/fs`, `ardia/net`, `ardia/secrets`, `ardia/clipboard`, `ardia/tabs`, `ardia/browser`, `ardia/state`, and `ardia/engine` (each gated by the plugin's declared capabilities; `ardia/cdp`, `ardia/theme`, `ardia/shortcuts`, and `ardia/chrome` run on the main plugin VM). |

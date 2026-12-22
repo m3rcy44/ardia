@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use ardia_ui::host_data::ImportSidebar;
 
+use super::discovery::{chromium_profiles, inside_root};
 use super::{BROWSERS, Platform, windows_data_path, windows_roaming_path};
+use crate::import_readers::{PROFILE_FILE_BYTES, firefox, read_regular};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -20,6 +23,7 @@ pub struct BrowserDefinition {
     pub bundle_ids: &'static [&'static str],
     pub data_path: Option<&'static str>,
     pub linux_path: Option<&'static str>,
+    pub linux_moved_to: Option<&'static str>,
     pub keychain: Option<(&'static str, &'static str)>,
     pub root_is_profile: bool,
     pub sidebar: ImportSidebar,
@@ -42,6 +46,14 @@ impl BrowserDefinition {
             items.push((format!("{} Safe Storage", self.name), self.name.to_owned()));
         }
         items
+    }
+
+    fn last_used(&self, folder: &Path) -> Option<SystemTime> {
+        if self.family == Family::Firefox {
+            return firefox_last_used(folder);
+        }
+        (!chromium_profiles(self, folder).is_empty())
+            .then(|| written_at(&folder.join("Local State")).unwrap_or(SystemTime::UNIX_EPOCH))
     }
 
     pub(super) fn data_dir(&self, home: &Path) -> Option<PathBuf> {
@@ -70,7 +82,13 @@ impl BrowserDefinition {
                         .or_else(|| Some(local.join(windows_data_path(self.id)?)))
                 }
             },
-            Platform::Linux => Some(places.home.join(self.linux_path?)),
+            Platform::Linux => {
+                let mut folders = places.linux_folders(self.linux_path?);
+                if let Some(moved_to) = self.linux_moved_to {
+                    folders.extend(places.linux_folders(moved_to));
+                }
+                folder_in_use(&folders, |folder| self.last_used(folder))
+            }
         }
     }
 }
@@ -81,6 +99,7 @@ pub struct Places {
     pub home: PathBuf,
     pub local: Option<PathBuf>,
     pub roaming: Option<PathBuf>,
+    pub config: Option<PathBuf>,
 }
 
 impl Places {
@@ -90,13 +109,15 @@ impl Places {
             home: home.to_path_buf(),
             local: None,
             roaming: None,
+            config: None,
         }
     }
 
     pub fn current(home: &Path) -> Self {
         Places {
-            local: configured_app_data("LOCALAPPDATA"),
-            roaming: configured_app_data("APPDATA"),
+            local: configured_folder("LOCALAPPDATA"),
+            roaming: configured_folder("APPDATA"),
+            config: configured_folder("XDG_CONFIG_HOME"),
             ..Places::on(Platform::current(), home)
         }
     }
@@ -112,6 +133,67 @@ impl Places {
             .clone()
             .unwrap_or_else(|| self.home.join("AppData/Roaming"))
     }
+
+    fn linux_folders(&self, path: &str) -> Vec<PathBuf> {
+        let usual = self.home.join(path);
+        let configured = path
+            .strip_prefix(".config/")
+            .and_then(|inside| Some(self.config.as_ref()?.join(inside)))
+            .filter(|configured| *configured != usual);
+        configured.into_iter().chain([usual]).collect()
+    }
+}
+
+const FIREFOX_FILES_WRITTEN_IN_USE: [&str; 7] = [
+    "places.sqlite",
+    "places.sqlite-wal",
+    "cookies.sqlite",
+    "cookies.sqlite-wal",
+    "prefs.js",
+    "sessionstore.jsonlz4",
+    "sessionstore-backups/recovery.jsonlz4",
+];
+
+fn written_at(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
+fn firefox_last_used(root: &Path) -> Option<SystemTime> {
+    let ini = read_regular(&root.join("profiles.ini"), PROFILE_FILE_BYTES).ok()?;
+    firefox::profiles(&String::from_utf8_lossy(&ini))
+        .iter()
+        .filter_map(|profile| inside_root(root, &profile.path))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            FIREFOX_FILES_WRITTEN_IN_USE
+                .iter()
+                .filter_map(|file| written_at(&dir.join(file)))
+                .max()
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        })
+        .max()
+}
+
+fn folder_in_use(
+    folders: &[PathBuf],
+    last_used: impl Fn(&Path) -> Option<SystemTime>,
+) -> Option<PathBuf> {
+    if let [only] = folders {
+        return Some(only.clone());
+    }
+    folders
+        .iter()
+        .rev()
+        .filter_map(|folder| Some((last_used(folder)?, folder)))
+        .max_by_key(|(used, _)| *used)
+        .map(|(_, folder)| folder)
+        .or_else(|| {
+            folders
+                .iter()
+                .find(|folder| std::fs::symlink_metadata(folder).is_ok())
+        })
+        .or(folders.first())
+        .cloned()
 }
 
 pub const ARC_PACKAGE_PREFIX: &str = "thebrowsercompany.arc_";
@@ -210,7 +292,7 @@ pub fn user_data_of_profile<'a>(path: &'a Path, id: &str) -> Option<&'a Path> {
         .flatten()
 }
 
-fn configured_app_data(name: &str) -> Option<PathBuf> {
+fn configured_folder(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

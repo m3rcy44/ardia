@@ -19,6 +19,7 @@ ardia_sources = [
   "ac_cli_cdp.h",
   "ac_cli_console_ring.cc",
   "ac_cli_console_ring.h",
+  "ac_console_allowance.h",
   "ac_container_partitions.cc",
   "ac_container_partitions.h",
   "ac_container_partition_ops.cc",

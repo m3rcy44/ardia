@@ -1128,6 +1128,27 @@ fn the_address_bar_action_picks_the_sidebar_fields_page_button(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_saved_share_button_becomes_copy_link_where_it_is_not_offered(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("addressBar", "sidebar")
+            .set("addressBarButtons", "always")
+            .set("addressBarAction", "share"),
+    );
+    browser.new_tab(cx, "https://example.com/");
+    browser.redraw(cx);
+    let offered = crate::settings::rows::address_bar_choice(&browser.state().settings).0;
+    let share = browser.bounds(cx, "field-share").is_some();
+    assert_eq!(share, offered == "share");
+    assert_eq!(browser.bounds(cx, "field-copy").is_some(), !share);
+    if ardia_state::commands::Command::Share.refusal().is_some() {
+        assert_eq!(offered, "copyLink");
+    }
+}
+
+#[gpui::test]
 fn the_sidebar_fields_find_searches_the_visible_peek(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.patch(

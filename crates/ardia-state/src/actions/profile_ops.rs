@@ -1,5 +1,7 @@
 use super::*;
 
+mod data_to_delete;
+
 impl Tx<'_> {
     pub(super) fn create_profile(
         &mut self,
@@ -194,6 +196,7 @@ impl Tx<'_> {
                 .collect();
             self.set_groups(kept);
         }
+        self.note_data_to_delete(id);
         Arc::make_mut(&mut self.s.profiles).shift_remove(id);
         self.s.profile_order = Arc::new(order);
         let stale: Vec<WindowId> = self

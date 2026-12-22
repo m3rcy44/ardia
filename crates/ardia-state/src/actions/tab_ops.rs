@@ -202,14 +202,7 @@ impl Tx<'_> {
         let creates = background && self.s.settings.cmd_click_creates_tab_group;
         if self.s.in_pinned_container(opener.as_str()) {
             let gathered = self
-                .s
-                .groups
-                .values()
-                .find(|g| {
-                    g.pinned_opener_id.as_ref() == Some(opener)
-                        && g.profile_id == profile
-                        && !g.tab_ids.is_empty()
-                })
+                .gathered_group(opener, &tab.window_id, &profile)
                 .map(|g| g.id.clone());
             if let Some(group) = gathered {
                 self.join_group(&group, id);

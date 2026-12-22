@@ -669,6 +669,58 @@ fn a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost() {
     );
 }
 
+fn renamed(state: &BrowserState, name: &str) -> BrowserState {
+    let mut next = state.clone();
+    let id = ardia_state::ProfileId::default_profile();
+    let mut profile = (*next.profiles[&id]).clone();
+    profile.name = name.into();
+    Arc::make_mut(&mut next.profiles).insert(id, Arc::new(profile));
+    next
+}
+
+#[test]
+fn an_edit_keeps_every_change_made_while_it_was_being_built() {
+    use ardia_state::store::EDITS_BEFORE_WAITING;
+    for overtaken in 1..=EDITS_BEFORE_WAITING {
+        let store = memory_store();
+        let window = open_window(&store);
+        let mut opened = Vec::new();
+        let mut tries = 0;
+        let made = store.edit(|state| {
+            tries += 1;
+            if tries <= overtaken {
+                opened.push(new_tab(&store, &window, &format!("https://n{tries}.test/")));
+            }
+            Some((renamed(state, "Edited"), tries))
+        });
+        assert_eq!(made, Some(overtaken + 1));
+        let now = store.snapshot();
+        assert_eq!(opened.len(), overtaken);
+        for tab in &opened {
+            assert!(now.tabs.contains_key(tab), "{tab} opened meanwhile is kept");
+        }
+        assert_eq!(
+            now.profiles[&ardia_state::ProfileId::default_profile()].name,
+            "Edited"
+        );
+    }
+}
+
+#[test]
+fn an_edit_that_changes_nothing_installs_nothing() {
+    let store = memory_store();
+    let window = open_window(&store);
+    let revision = store.revision();
+    assert_eq!(store.edit(|_| None::<(BrowserState, ())>), None);
+    assert_eq!(store.revision(), revision);
+    new_tab(&store, &window, "https://after.test/");
+    assert_eq!(
+        store.revision(),
+        revision + 1,
+        "the store isn't left locked"
+    );
+}
+
 #[test]
 fn installing_over_a_base_that_moved_on_reports_a_mismatch_and_keeps_the_newer_state() {
     let store = memory_store();

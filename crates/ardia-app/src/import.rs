@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_import_core::BookmarkNode;
 use ardia_state::ProfileId;
@@ -44,34 +46,56 @@ impl ImportSource {
     }
 }
 
-pub fn resolve_source(source: &str, home: Option<&Path>) -> Result<ImportSource, String> {
+fn source_at_path(source: &str) -> Option<ImportSource> {
     if let Some(path) = source.strip_prefix("chromium:") {
-        return Ok(ImportSource::ChromiumProfile {
+        return Some(ImportSource::ChromiumProfile {
             label: "Chromium".into(),
             path: PathBuf::from(path),
         });
     }
-    if let Some(path) = source.strip_prefix("html:") {
-        return Ok(ImportSource::BookmarksFile {
+    source
+        .strip_prefix("html:")
+        .map(|path| ImportSource::BookmarksFile {
             path: PathBuf::from(path),
-        });
+        })
+}
+
+fn not_yet(source: &str) -> String {
+    format!("Ardia can't import from {source:?} yet")
+}
+
+pub fn resolve_source(source: &str, home: Option<&Path>) -> Result<ImportSource, String> {
+    if let Some(found) = source_at_path(source) {
+        return Ok(found);
     }
     let found = definition(source)
         .filter(|d| d.is_chromium_based())
-        .ok_or_else(|| format!("Ardia can't import from {source:?} yet"))?;
+        .ok_or_else(|| not_yet(source))?;
     let home = home.ok_or("there's no home folder to look in")?;
-    let root = found
-        .data_dir(home)
-        .ok_or_else(|| format!("Ardia can't import from {source:?} yet"))?;
-    let path = if found.root_is_profile {
-        root
-    } else {
-        root.join("Default")
-    };
+    let root = found.data_dir(home).ok_or_else(|| not_yet(source))?;
     Ok(ImportSource::ChromiumProfile {
         label: found.name.into(),
-        path,
+        path: profile_to_import(found, root),
     })
+}
+
+fn profile_to_import(browser: &BrowserDefinition, root: PathBuf) -> PathBuf {
+    if browser.root_is_profile {
+        return root;
+    }
+    let usual = root.join("Default");
+    let found = chromium_profiles(browser, &root);
+    if found
+        .iter()
+        .any(|profile| Path::new(&profile.path) == usual)
+    {
+        return usual;
+    }
+    found
+        .iter()
+        .find(|profile| profile.is_default)
+        .or(found.first())
+        .map_or(usual, |profile| PathBuf::from(&profile.path))
 }
 
 pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {
@@ -187,13 +211,11 @@ fn source_name(source: &str) -> String {
         })
 }
 
-pub fn plan_for_request(
-    source: &str,
-    profile: ProfileId,
-    home: Option<&Path>,
-) -> Result<ImportPlan, String> {
-    let request = parse_request(source);
-    let name = source_name(&request.source);
+fn is_looked_up_on_disk(source: &str) -> bool {
+    definition(source).is_some_and(|browser| browser.family != Family::Safari)
+}
+
+fn plan_without_looking(request: ImportRequest, profile: ProfileId) -> Result<ImportPlan, String> {
     if request.source == crate::import_run::SAFARI {
         return Ok(ImportPlan {
             source_id: request.source.clone(),
@@ -203,6 +225,15 @@ pub fn plan_for_request(
             ..ImportPlan::default()
         });
     }
+    let found = source_at_path(&request.source).ok_or_else(|| not_yet(&request.source))?;
+    Ok(plan_from(found, request, profile))
+}
+
+fn plan_for_browser(
+    request: ImportRequest,
+    profile: ProfileId,
+    home: Option<&Path>,
+) -> Result<ImportPlan, String> {
     if let Some(found) = definition(&request.source).filter(|d| d.family == Family::Firefox) {
         let root = home
             .and_then(|home| found.data_dir(home))
@@ -222,7 +253,12 @@ pub fn plan_for_request(
             ..ImportPlan::default()
         });
     }
-    let plan = match resolve_source(&request.source, home)? {
+    let found = resolve_source(&request.source, home)?;
+    Ok(plan_from(found, request, profile))
+}
+
+fn plan_from(found: ImportSource, request: ImportRequest, profile: ProfileId) -> ImportPlan {
+    match found {
         ImportSource::BookmarksFile { path } => ImportPlan {
             source_id: "html".into(),
             source_name: ImportSource::BookmarksFile { path: path.clone() }.label(),
@@ -241,7 +277,7 @@ pub fn plan_for_request(
             source_name: if request.source.starts_with("chromium:") {
                 label
             } else {
-                name
+                source_name(&request.source)
             },
             profiles: vec![ImportBrowserProfile {
                 id: path
@@ -257,16 +293,51 @@ pub fn plan_for_request(
             file: None,
             ..Default::default()
         },
-    };
-    Ok(plan)
+    }
 }
 
 pub fn start(coordinator: &AppCoordinator, source: String, profile: ProfileId) {
-    let home = crate::import::user_home();
-    match plan_for_request(&source, profile, home.as_deref()) {
+    let request = parse_request(&source);
+    if !is_looked_up_on_disk(&request.source) {
+        start_planned(coordinator, &source, plan_without_looking(request, profile));
+        return;
+    }
+    let dropped = coordinator.ask_for_import();
+    let me = coordinator.weak();
+    let carried = crate::counted::carried();
+    let asked = source.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-import-plan".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let plan = plan_for_browser(request, profile, user_home().as_deref());
+            if let Some(coordinator) = me.upgrade() {
+                coordinator.post(move |coordinator| {
+                    start_if_still_asked(coordinator, &dropped, &asked, plan);
+                });
+            }
+        });
+    if let Err(problem) = spawned {
+        start_planned(coordinator, &source, Err(problem.to_string()));
+    }
+}
+
+fn start_if_still_asked(
+    coordinator: &AppCoordinator,
+    dropped: &AtomicBool,
+    source: &str,
+    plan: Result<ImportPlan, String>,
+) {
+    if !dropped.load(Ordering::Acquire) {
+        start_planned(coordinator, source, plan);
+    }
+}
+
+fn start_planned(coordinator: &AppCoordinator, source: &str, plan: Result<ImportPlan, String>) {
+    match plan {
         Ok(plan) => crate::import_run::run_without_unlocking(coordinator, plan),
         Err(problem) => {
-            let request = parse_request(&source);
+            let request = parse_request(source);
             let run = coordinator.begin_import(&source_name(&request.source), stages_for(&request));
             coordinator.import_failed(run, problem);
         }
@@ -327,7 +398,21 @@ impl AppCoordinator {
         self.bridge.lock().import.clone()
     }
 
+    fn ask_for_import(&self) -> Arc<AtomicBool> {
+        self.drop_asked_import();
+        let dropped = Arc::new(AtomicBool::new(false));
+        self.bridge.lock().import_asked = Some(Arc::clone(&dropped));
+        dropped
+    }
+
+    fn drop_asked_import(&self) {
+        if let Some(asked) = self.bridge.lock().import_asked.take() {
+            asked.store(true, Ordering::Release);
+        }
+    }
+
     pub fn begin_import(&self, source: &str, stages: Vec<ImportStage>) -> u64 {
+        self.drop_asked_import();
         let run = {
             let mut bridge = self.bridge.lock();
             bridge.import_runs += 1;
@@ -356,9 +441,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn abort_import(&self) {
+        self.drop_asked_import();
         let cancel = self.bridge.lock().import_cancel.take();
         if let Some(cancel) = cancel {
-            cancel.store(true, std::sync::atomic::Ordering::Release);
+            cancel.store(true, Ordering::Release);
             let run = self
                 .bridge
                 .lock()
@@ -406,23 +492,30 @@ impl AppCoordinator {
         label: &str,
         imported: &BookmarkNode,
     ) -> Option<usize> {
-        let state = self.store.snapshot();
-        state.profile(profile.as_str())?;
-        let key = state.engine_profile(profile);
+        self.store.snapshot().profile(profile.as_str())?;
         let now = ardia_state::store::now_ms();
-        let mut made = self.imported_folders();
-        let mut next = (*state).clone();
-        let tree = std::sync::Arc::make_mut(
-            std::sync::Arc::make_mut(&mut next.bookmarks)
-                .entry(key.clone())
-                .or_insert_with(|| std::sync::Arc::new(BookmarkTree::new(&key, now))),
-        );
-        let merged = import_into_tree(tree, self.store.ids(), &mut made, imported, label, now);
-        if merged.links > 0 || merged.folders > 0 {
-            self.store.replace(next);
-        }
+        let known = self.imported_folders();
+        let mut unchanged = None;
+        let landed = self.store.edit(|state| {
+            state.profile(profile.as_str())?;
+            let key = state.engine_profile(profile);
+            let mut made = known.clone();
+            let mut next = state.clone();
+            let tree = std::sync::Arc::make_mut(
+                std::sync::Arc::make_mut(&mut next.bookmarks)
+                    .entry(key.clone())
+                    .or_insert_with(|| std::sync::Arc::new(BookmarkTree::new(&key, now))),
+            );
+            let merged = import_into_tree(tree, self.store.ids(), &mut made, imported, label, now);
+            if merged.links == 0 && merged.folders == 0 {
+                unchanged = Some((made, 0));
+                return None;
+            }
+            Some((next, (made, merged.links)))
+        });
+        let (made, links) = landed.or(unchanged)?;
         self.keep_imported_folders(made);
-        Some(merged.links)
+        Some(links)
     }
 }
 

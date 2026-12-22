@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -23,6 +23,8 @@
 #                    on battery or a short disk.
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
+#   --runner macos-15  run it on GitHub's oldest free Mac, to try something on an older macOS; always on CI, without the
+#                    Cargo cache, which was built on macOS 26.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
 #                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
@@ -43,7 +45,8 @@
 #                    always goes to CI, and the command itself never gets a GitHub token.
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background.
 # The wait reads this Mac's shared CI status cache (scripts/agent/ci-status), so it costs no GitHub calls of its own;
-# only when the cache can't answer does it ask GitHub, after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL):
+# only when the cache can't answer does it ask GitHub, once, and then goes back to the cache after a pause that grows
+# from 60 s (AC_RUN_FIRST_POLL) to 5 minutes:
 # every agent shares one GitHub API budget of 5,000 calls an hour.
 # `--touched` is resolved here into the crate list, so CI tests the crates this branch changed. Exits with the
 # command's status; 75 when neither a slot, another Mac nor CI could take it.
@@ -105,11 +108,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  ubuntu | windows | windows-arm)
+  macos-15 | ubuntu | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-15, ubuntu, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -691,51 +694,34 @@ say "CI run $url (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
 conclusion=""
-if [[ -x "$here/ci-status" ]]; then
-  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
-  "$here/ci-status" --run "$run_id" --wait --deadline "$timeout" --json >"$waited" 2>/dev/null
-  case $? in
-    0 | 1) conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null) ;;
-    124)
-      rm -f "$waited"
-      say "the CI run is still going after ${timeout}s; it keeps going at $url"
-      exit 75
-      ;;
-  esac
-  rm -f "$waited"
-fi
-limit_pause() {
-  local reset now_s
-  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
-  now_s=$(date +%s)
-  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+pause=${AC_RUN_FIRST_POLL:-60}
+still_going() {
+  say "the CI run is still going after ${timeout}s; it keeps going at $url"
+  exit 75
 }
-if [[ -z "$conclusion" ]]; then
-  state=""
-  pause=${AC_RUN_FIRST_POLL:-60}
-  while :; do
-    sleep "$pause"
-    pause=${AC_RUN_POLL:-30}
-    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
-    left=$((deadline - $(date +%s)))
-    ((pause > left)) && pause=$((left > 1 ? left : 1))
-    [[ "$state" == completed* ]] && break
-    if (($(date +%s) >= deadline)); then
-      say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
-      exit 75
-    fi
-  done
-  conclusion=${state#completed }
-fi
+while :; do
+  left=$((deadline - $(date +%s)))
+  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
+  "$here/ci-status" --run "$run_id" --wait --deadline "$((left > 0 ? left : 0))" --json >"$waited" 2>/dev/null
+  answered=$?
+  ((answered > 1)) || conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null)
+  rm -f "$waited"
+  [[ -z "$conclusion" ]] || break
+  ((answered != 124)) || still_going
+  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null)
+  if [[ "$state" == completed* ]]; then
+    conclusion=${state#completed }
+    break
+  fi
+  left=$((deadline - $(date +%s)))
+  ((left > 0)) || still_going
+  sleep "$((pause < left ? pause : left))"
+  pause=$((pause * 2 < 300 ? pause * 2 : 300))
+done
 delete_branch
 
 gh run view "$run_id" --log 2>/dev/null |
   awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120
-
-if [[ "$conclusion" != success ]]; then
-  say "CI run failed ($conclusion): $url"
-  exit 1
-fi
 
 if [[ -n "$artifact" ]]; then
   fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
@@ -746,10 +732,16 @@ if [[ -n "$artifact" ]]; then
       mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
     fi
     say "artifact in $top/$artifact"
-  else
+  elif [[ "$conclusion" == success ]]; then
     say "the run passed but its artifact didn't download: gh run download $run_id -n agent-check-$nonce"
+  else
+    say "the failed run sent no artifact back"
   fi
   rm -rf "$fetched"
 fi
 
+if [[ "$conclusion" != success ]]; then
+  say "CI run failed ($conclusion): $url"
+  exit 1
+fi
 say "CI run passed: $url"

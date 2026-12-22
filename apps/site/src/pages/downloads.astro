@@ -251,7 +251,7 @@ const linuxInstallCommand = "sudo ardia/install.sh";
                   <span class="btn-meta">.exe</span>
                 </a>
               </div>
-              <p class="platform-note">Not signed yet, so SmartScreen asks first: choose More info › Run anyway.</p>
+              <p class="platform-note">Not signed yet, so SmartScreen asks first: choose More info › Run anyway. If Smart App Control is on, it can block Ardia with no way to run it anyway.</p>
             </div>
           </li>
 
@@ -389,6 +389,13 @@ const linuxInstallCommand = "sudo ardia/install.sh";
             </div>
           </li>
         </ul>
+        <script is:inline>
+          (function () {
+            var list = document.querySelector(".platforms");
+            var current = list.querySelector('[data-platform="' + document.documentElement.dataset.os + '"]');
+            if (current) list.prepend(current);
+          })();
+        </script>
         <span id="platforms-end" aria-hidden="true"></span>
 
         <p class="source-note">
@@ -666,7 +673,6 @@ const linuxInstallCommand = "sudo ardia/install.sh";
   :global(:root[data-os="linux"]) .platform[data-platform="linux"],
   :global(:root[data-os="ios"]) .platform[data-platform="ios"],
   :global(:root[data-os="android"]) .platform[data-platform="android"] {
-    order: -1;
     grid-column: 1 / -1;
     background: rgb(251 185 39 / 0.08);
     box-shadow:

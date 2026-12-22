@@ -29,10 +29,12 @@ use crate::host_data::{
     SyncStatus,
 };
 use crate::pages::reader::ReaderStatus;
+use crate::window::lost_screen::{Sighting, WindowSight};
 
 mod find;
 mod new_tab;
 mod plugins;
+mod profiles;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -349,6 +351,7 @@ struct Recorded {
     tracks_page_slots: bool,
     page_views_never_attach: bool,
     window_corner: Option<crate::host::WindowCorner>,
+    window_sight: Sighting,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -936,6 +939,16 @@ impl MockUiHost {
             .lock()
             .editing_pages
             .insert(tab.clone(), editing);
+    }
+
+    pub fn set_window_sight(&self, sight: WindowSight) {
+        self.recorded.lock().window_sight.sight = sight;
+    }
+
+    pub fn switch_space(&self, sight: WindowSight) {
+        self.recorded.lock().window_sight.space_switches += 1;
+        self.set_window_sight(sight);
+        self.signal.emit(HostTopics::MENU_BAR);
     }
 
     pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
@@ -1719,6 +1732,14 @@ impl UiHost for MockUiHost {
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
         self.media.lock().shows_mini_player(&state, tab_id)
+    }
+
+    fn can_exit_page_full_screen(&self, window: &gpui::Window) -> bool {
+        self.window_sight(window).sight == WindowSight::Shown
+    }
+
+    fn window_sight(&self, _window: &gpui::Window) -> Sighting {
+        self.recorded.lock().window_sight
     }
 
     fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
@@ -2583,10 +2604,8 @@ impl UiHost for MockUiHost {
         receiver
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let _ = answer.send(self.store.snapshot().engine_profile(profile).is_empty());
-        reply
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply {
+        self.deleted_by_key(profile)
     }
 
     fn confirm_attached(

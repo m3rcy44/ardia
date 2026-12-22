@@ -536,7 +536,7 @@ fn an_active_tab_dropped_as_an_orphan_falls_back_to_a_surviving_tab() {
         "id": "tab-orphan",
         "windowId": window,
         "profileId": profile,
-        "url": "https://example.com/",
+        "url": "",
     }));
     doc["windows"][0]["activeTabIds"][&profile] = json!("tab-orphan");
     doc["windows"][0]["activeTabIds"]["default"] = json!("tab-orphan");

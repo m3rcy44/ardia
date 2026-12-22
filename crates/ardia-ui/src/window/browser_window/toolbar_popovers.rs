@@ -36,6 +36,39 @@ impl BrowserWindowView {
         }
     }
 
+    pub(super) fn site_panel_page(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        popover: &Popover,
+        owner: &TabId,
+        anchor: Option<Rect>,
+    ) -> Rect {
+        if *popover != Popover::Zoom || anchor.is_some() {
+            return page;
+        }
+        self.zoom_page(c, page, owner, crate::site::render::zoom_room())
+    }
+
+    pub(super) fn note_zoom_owner(&mut self) {
+        let clicked = matches!(&self.ui.toolbar_popover, Some((_, Popover::Zoom, _)));
+        let zoomed = self.site.zoom_target().filter(|_| !clicked);
+        let pane = zoomed.filter(|tab| self.shown_split_panes().contains(tab));
+        self.ui.zoom_pane = pane.cloned();
+        self.ui.zoom_bubble = self.site.zoom_bubble();
+    }
+
+    pub(super) fn panel_owner<'a>(
+        &'a self,
+        popover: Option<&Popover>,
+        active: Option<&'a TabId>,
+    ) -> Option<&'a TabId> {
+        let zoomed = self.ui.zoom_pane.as_ref();
+        zoomed
+            .filter(|_| popover == Some(&Popover::Zoom))
+            .or(active)
+    }
+
     pub(super) fn copy_tab_url_by_id(
         &mut self,
         tab: &TabId,
@@ -276,11 +309,14 @@ impl SiteLayerContext<'_> {
         anchor: Option<Rect>,
         open: bool,
     ) -> Option<gpui::AnyElement> {
+        let page = self
+            .view
+            .site_panel_page(self.chrome, self.page, popover, owner, anchor);
         self.state.tab(owner.as_str()).and_then(|tab| {
             crate::site::render::popover_layer(
                 self.chrome,
                 &self.view.site,
-                self.page,
+                page,
                 tab,
                 popover,
                 self.sidebar_toggle,

@@ -178,6 +178,20 @@ function cargoLocks(target) {
   return locks.sort();
 }
 
+export function pruneIncremental(target, { now = Date.now(), measure = measureBlocks } = {}) {
+  const profiles = new Set(cargoLocks(target).map((lock) => path.dirname(lock)));
+  const units = [...profiles].flatMap((profile) => {
+    const incremental = path.join(profile, "incremental");
+    if (!lstatOrNull(incremental)?.isDirectory()) return [];
+    return entriesOf(incremental).filter((entry) => entry.isDirectory()).map((entry) => path.join(incremental, entry.name));
+  });
+  const idle = units.filter((unit) => lastUsedMs(unit) < now - DEFAULT_IDLE_HOURS * HOUR_MS);
+  if (!idle.length) return { folders: 0, unique: 0 };
+  const unique = measure(idle)?.together.unique ?? null;
+  for (const unit of idle) fs.rmSync(unit, { recursive: true, force: true });
+  return { folders: idle.length, unique };
+}
+
 export function withIdleTarget(target, action, { open = openPaths } = {}) {
   const real = fs.realpathSync(target);
   const take = ([lock, ...rest]) => {

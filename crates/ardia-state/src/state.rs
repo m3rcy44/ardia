@@ -12,7 +12,7 @@ use crate::omnibox::suggest::SuggestionIndex;
 use crate::omnibox::typed_redirects::{TypedRedirect, TypedRedirects};
 use crate::persistence::migrations::WRITTEN_SESSION_VERSION;
 use crate::persistence::session::SessionData;
-use crate::profiles::Profile;
+use crate::profiles::{Profile, ProfileDataToDelete};
 use crate::settings::{AddressBar, Appearance, OnLaunch, Settings, SettingsMeta};
 use crate::shortcuts::{Platform, ShortcutMap, default_sources};
 use crate::splits::{MAX_SPLIT_PANES, SplitView};
@@ -53,6 +53,7 @@ impl FastLookups {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Persisted {
     pub orphaned_profile_data: Vec<String>,
+    pub data_to_delete: Vec<ProfileDataToDelete>,
     pub parked_pins: IndexMap<ProfileId, ParkedPins>,
     pub pin_choices: Fields,
     pub pin_sync: Fields,
@@ -126,6 +127,7 @@ fn sort_sections(ids: &mut [TabId], tabs: &TabMap, pinned: &HashSet<TabId>) {
     ids.sort_by_key(|id| tabs.get(id).map_or(2, |t| section_rank(t, pinned)));
 }
 
+mod relisted;
 mod restore_order;
 use restore_order::restore_order;
 
@@ -293,8 +295,8 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
-        let mut discarded = 0;
+    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
+        let mut discarded = relisted::relist(&mut data, now);
         let mut profiles: ProfileMap = data
             .profiles
             .into_iter()
@@ -442,6 +444,7 @@ impl BrowserState {
         discarded += unknown;
         let persisted = Persisted {
             orphaned_profile_data: data.orphaned_profile_data,
+            data_to_delete: data.data_to_delete,
             parked_pins: data
                 .parked_pins
                 .into_iter()
@@ -1254,6 +1257,7 @@ impl BrowserState {
                 .map(|s| Value::from(s.as_str()))
                 .collect(),
         );
+        out.extend(ProfileDataToDelete::entry(&self.persisted.data_to_delete));
         out.insert("settings".into(), self.settings.to_value());
         out.insert("settingsMeta".into(), to_json(&*self.settings_meta));
         out.insert(

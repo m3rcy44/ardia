@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { BusyTargetError, lastUsedMs, listFolders, measureBlocks, openPaths, pruneStaleObjects, staleObjects, usablePython, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, lastUsedMs, listFolders, measureBlocks, openPaths, pruneIncremental, pruneStaleObjects, staleObjects, usablePython, withIdleTarget } from "./build-folders-lib.mjs";
 
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-folders");
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "build-folders-")));
@@ -47,6 +47,42 @@ test("pruning keeps the objects the artifact names, whatever their age, and ever
   write(path.join(out, "other-0123456789abcdef.a.g1.rcgu.o"));
   assert.equal(pruneStaleObjects(out, { measure: () => null }).files, 4);
   assert.deepEqual(fs.readdirSync(out).sort(), ["other-0123456789abcdef.a.g1.rcgu.o", unit, object("g2"), object("g2", "b")].sort());
+});
+
+function incrementalTarget() {
+  const target = folder(fresh(), "ardia/target/agent-run-cargo-build-1");
+  const unitIn = (...parts) => {
+    const dir = path.join(target, ...parts);
+    write(path.join(dir, "s-1", "dep-graph.bin"));
+    return dir;
+  };
+  for (const profile of ["debug", "aarch64-apple-darwin/debug"]) write(path.join(target, profile, ".cargo-lock"), "");
+  return { target, unitIn, used: (dir) => fs.utimesSync(path.join(dir, "s-1"), new Date(Date.now() + 5 * HOUR), new Date(Date.now() + 5 * HOUR)) };
+}
+
+test("incremental caches nothing used for 6 h go, for every profile, and nothing else does", () => {
+  const { target, unitIn, used } = incrementalTarget();
+  const idle = [unitIn("debug", "incremental", "ui-1abc"), unitIn("aarch64-apple-darwin", "debug", "incremental", "ui-1abc")];
+  const kept = [unitIn("debug", "incremental", "state-2def"), unitIn("debug", "build", "incremental", "0123456789abcdef"), unitIn("notes", "incremental", "mine")];
+  used(kept[0]);
+  fs.symlinkSync(kept[2], path.join(target, "debug", "incremental", "link"));
+  for (const dir of idle) for (const part of ["s-1/dep-graph.bin", "s-1", "."]) fs.utimesSync(path.join(dir, part), 1, 1);
+  assert.equal(pruneIncremental(target, { measure: () => null }).folders, 0, "a clone of an old snapshot counts from when it was made, whatever its times say");
+  assert.deepEqual(pruneIncremental(target, { now: Date.now() + 7 * HOUR, measure: () => null }), { folders: 2, unique: null });
+  assert.deepEqual([...idle, ...kept].map((dir) => fs.existsSync(path.join(dir, "s-1", "dep-graph.bin"))), [false, false, true, true, true]);
+});
+
+test("--prune drops old incremental caches and says so, and leaves them while cargo holds the folder", { skip: !onMac && "needs lsof and lockf" }, () => {
+  const { target, unitIn } = incrementalTarget();
+  const unit = unitIn("debug", "incremental", "ui-1abc");
+  const sevenHoursOn = "data:text/javascript,const now = Date.now; Date.now = () => now() + 25200000;";
+  const prune = () => spawnSync(process.execPath, ["--import", sevenHoursOn, cli, "--prune", target], { encoding: "utf8" });
+  assert.equal(withKernelLock(path.join(target, "debug", ".cargo-lock"), prune).status, 75);
+  assert.equal(fs.existsSync(unit), true);
+  const pruned = prune();
+  assert.equal(pruned.status, 0, pruned.stderr);
+  assert.match(pruned.stderr, /removed 1 folder\(s\) of incremental cache unused for 6 h from /);
+  assert.equal(fs.existsSync(unit), false);
 });
 
 test("unique blocks leave out what a clone or a hard link elsewhere still holds", { skip: (!onMac && "APFS clones need macOS") || (!usablePython() && "needs python3") }, () => {

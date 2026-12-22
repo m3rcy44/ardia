@@ -185,7 +185,7 @@ impl PendingLink {
     }
 }
 
-const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(crate) fn is_blank_link(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
@@ -533,6 +533,7 @@ impl AppCoordinator {
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
+            let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
@@ -2404,15 +2405,15 @@ impl AppCoordinator {
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
-        let started = self.later_under(
-            "ardia-link-wait",
-            crate::counted::token(),
-            LINK_URL_WAIT,
-            move |me| me.settle_late_link(tab),
-        );
-        if !started {
-            self.settle_late_link(tab);
-        }
+        let wait = self.clock().sleep("ardia-link-wait", LINK_URL_WAIT);
+        let me = self.weak();
+        let token = crate::counted::token();
+        self.spawn_under(token.clone(), async move {
+            let _ = wait.await;
+            if let Some(coordinator) = me.upgrade() {
+                coordinator.post_under(token, move |me| me.settle_late_link(tab));
+            }
+        });
     }
 
     fn settle_late_link(&self, tab: EngineTabId) {

@@ -678,3 +678,30 @@ test("linux-update-verify uses main-only actions/cache for post-build save and a
   assert.equal(nonMainRestore.if, "github.event_name != 'push' || github.ref != 'refs/heads/main'");
   assert.deepEqual(mainCache.with, nonMainRestore.with);
 });
+
+test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, and macOS Clippy caches outlast non-preferred release caches under budget eviction", () => {
+  const options = cachesOptions();
+  const protectedKeys = [
+    "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
+    "apt-v1-ubuntu-24.04-x86_64-linux-install-deb-2026-52",
+    "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-3468",
+    "linux-distro-v1-deb-2026-52",
+    "linux-appimage-v1-x64-a600",
+    "gpui-ubo-v2-9ffb",
+    "gpui-ubo-win-v2-9ffb",
+    "rust-toolchain-v2-macOS-ARM64-host-1.100.0-1c81",
+    "nextest-v1-Linux-X64-0.9.114",
+    "gpui-macos-clippy-v2-rust-1.100.0-main-00fe-17F113-latest",
+  ];
+  const caches = [
+    ...protectedKeys.map((key, index) => ({
+      ...cache(index + 1, key, MAIN, "2026-12-20T00:00:00Z"),
+      size: 0.6 * GB,
+      lastAccessedAt: "2026-12-20T00:00:00Z",
+    })),
+    { ...cache(100, "linux-tools-v2-main-full-abc", MAIN, "2026-12-22T14:00:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:00:00Z" },
+    { ...cache(101, "gpui-smoke-zips-v1-0.2.53-nightly.6", MAIN, "2026-12-22T14:05:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:05:00Z" },
+  ];
+  const doomed = plan({ ...options, caches, openPulls: [] });
+  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [100, 101]);
+});

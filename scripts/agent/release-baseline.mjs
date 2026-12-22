@@ -1,3 +1,4 @@
+import { crashedVersionSql } from "../symbols/build-versions.mjs";
 import { newerFirst, pickBuilds } from "../telemetry-causes.mjs";
 
 export const MIN_PEOPLE = 25;
@@ -8,6 +9,8 @@ const BUILD = /^\d+\.\d+\.\d+(-nightly\.\d+)?$/;
 const LOOKBACK = "timestamp > now() - INTERVAL 14 DAY";
 const VERSION = "properties['$app_version']";
 export const CRASHED_VERSION = `multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', ${VERSION})`;
+export const crashedVersion = (builds = new Map()) => crashedVersionSql(CRASHED_VERSION, builds);
+export const NO_BUILD_IDS = "No published build IDs were read, so Mac crashes count under the version their report names, which can be a newer one";
 
 export const nightliesSql = (filter) =>
   `SELECT ${VERSION} AS v, uniqExact(distinct_id) FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND ${LOOKBACK} AND match(v, '^[0-9.]+-nightly[.][0-9]+$') GROUP BY v`;
@@ -19,16 +22,16 @@ export function previousNightly(rows, version) {
   return before;
 }
 
-export function comparisonSql(version, against, hours, filter) {
+export function comparisonSql(version, against, hours, filter, builds) {
   for (const build of [version, against]) if (!BUILD.test(build)) throw new Error(`not a version: ${build}`);
   if (newerFirst(version, against) >= 0) throw new Error("--against must name an earlier version than --version");
-  const builds = `('${version}', '${against}')`;
+  const both = `('${version}', '${against}')`;
   return `WITH starts AS (
   SELECT build, arraySort(groupArray(first)) AS firsts,
     arrayFirst((from, to) -> dateDiff('second', from, to) <= 3600, arraySlice(firsts, 1, length(firsts) - ${MIN_PEOPLE - 1}), arraySlice(firsts, ${MIN_PEOPLE})) AS began
   FROM (
     SELECT ${VERSION} AS build, distinct_id AS person, min(timestamp) AS first
-    FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND build IN ${builds} GROUP BY build, person
+    FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND build IN ${both} GROUP BY build, person
   ) GROUP BY build HAVING length(firsts) >= ${MIN_PEOPLE} AND toYear(began) > 1970
 ), span AS (SELECT least(${hours} * 3600, min(dateDiff('second', began, now64(6)))) AS seconds FROM starts)
 SELECT build, os, count() AS people, countIf(froze) AS frozen, countIf(crashed) AS hit, any((SELECT seconds FROM span)) AS seconds
@@ -36,10 +39,10 @@ FROM (
   SELECT e.build AS build, e.os AS os, e.person AS person, countIf(e.event = 'app_launched') > 0 AS launched,
     countIf(e.event = 'app_freeze') > 0 AS froze, countIf(e.event = '$exception') > 0 AS crashed
   FROM (
-    SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${CRASHED_VERSION}, ${VERSION}) AS build
+    SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${crashedVersion(builds)}, ${VERSION}) AS build
     FROM telemetry.events
     WHERE event IN ('app_launched', 'app_freeze', '$exception') AND ${filter}
-      AND timestamp >= (SELECT min(began) FROM starts) AND build IN ${builds}
+      AND timestamp >= (SELECT min(began) FROM starts) AND build IN ${both}
   ) AS e INNER JOIN starts AS s ON s.build = e.build
   WHERE e.timestamp >= s.began AND e.timestamp < s.began + toIntervalSecond((SELECT seconds FROM span))
   GROUP BY build, os, person HAVING launched
@@ -84,7 +87,7 @@ export function compareBuilds(rows, { version, against }) {
 
 const share = (hit, people) => (people ? `${((100 * hit) / people).toFixed(1)}%` : "n/a");
 
-export function formatComparison({ version, against, hours, verdict, systems, worse }) {
+export function formatComparison({ version, against, hours, verdict, systems, worse, buildIdsRead = true }) {
   const lines = [`${version} against ${against}: people affected in the first ${hours} hours of each build`, `Verdict: ${verdict}`];
   for (const { os, now, was, judged } of systems) {
     lines.push(`  ${os}: froze ${share(now.freezes, now.people)} (was ${share(was.freezes, was.people)}), crashed ${share(now.crashes, now.people)} (was ${share(was.crashes, was.people)}), ${now.people} people (was ${was.people})${judged ? "" : `  [fewer than ${MIN_PEOPLE} people, not judged]`}`);
@@ -93,5 +96,6 @@ export function formatComparison({ version, against, hours, verdict, systems, wo
     const caution = was ? "" : `. ${against} reported none here, so check that it could`;
     lines.push(`  WORSE: ${os} ${kind}, ${now} of ${people} people against ${was} of ${before}${caution}`);
   }
+  if (!buildIdsRead) lines.push(`  ${NO_BUILD_IDS}`);
   return lines.join("\n");
 }

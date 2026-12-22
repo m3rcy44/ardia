@@ -8,6 +8,9 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+lock-probe = []
+
 [dependencies]
 ardia-browsing-core.workspace = true
 ardia-omnibox.workspace = true

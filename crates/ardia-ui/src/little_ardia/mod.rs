@@ -161,7 +161,7 @@ impl LittleArdiaWindowView {
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().leaves_keys_to_pointer();
         let subscriptions = vec![
             cx.on_focus(&focus, window, |_, window, cx| {
                 cx.defer_in(window, |this, window, cx| {

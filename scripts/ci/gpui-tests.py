@@ -1521,7 +1521,7 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     label = f"harness {selector or exe.name}"
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
-        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24", *command]
+        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
     if not capture_output:
         print("+", *command, flush=True)
     returncode, output = run_logged(

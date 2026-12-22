@@ -365,7 +365,7 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
         move |action| {
             let action = action.boxed_clone();
             crate::app::update_app_when_unborrowed(&cx.app, move |cx| {
-                cx.update(|cx| cx.dispatch_action(action.as_ref()))
+                cx.update(|cx| cx.dispatch_menu_action(action.as_ref()))
             });
         }
     }));

@@ -9,6 +9,10 @@ use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 
 use super::SyncEngine;
 use crate::coordinator::AppCoordinator;
+use crate::shared_folders::SharedFolders;
+
+mod folders;
+pub(crate) use folders::start_shared_folders;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
@@ -306,8 +310,7 @@ fn warm(coordinator: &AppCoordinator) {
                 engine.prepare();
                 folder_watch.start(&engine);
             });
-            let shared =
-                crate::shared_folders::SharedFolders::new(&data_dir, scratch, store, me.clone());
+            let shared = SharedFolders::new(&data_dir, scratch, store, me.clone());
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
                 "sync_cold_init_ms",
@@ -337,11 +340,7 @@ fn answer_waiters(coordinator: &AppCoordinator, engine: Option<Arc<SyncEngine>>)
     }
 }
 
-fn install(
-    coordinator: &AppCoordinator,
-    engine: Arc<SyncEngine>,
-    shared: Arc<crate::shared_folders::SharedFolders>,
-) {
+fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<SharedFolders>) {
     let (known, closed) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.building = false;
@@ -368,14 +367,13 @@ fn install(
     let held = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_engine = Some(engine.clone());
-        bridge.shared_folders = Some(shared.clone());
         std::mem::take(&mut bridge.sync_init.choices)
     };
     for choice in held {
         apply_choice(&engine, choice);
     }
     super::recovery_kit::remove_temporary_kits_in_background();
-    shared.start();
+    start_shared_folders(coordinator, shared);
     watch_store(coordinator, &engine);
     engine.start_loop();
     coordinator.signal.emit(HostTopics::SYNC);
@@ -473,9 +471,7 @@ fn cold_start_finished_by(
     }
 }
 
-pub fn shared_folders(
-    coordinator: &AppCoordinator,
-) -> Option<Arc<crate::shared_folders::SharedFolders>> {
+pub fn shared_folders(coordinator: &AppCoordinator) -> Option<Arc<SharedFolders>> {
     coordinator.bridge.lock().shared_folders.clone()
 }
 
@@ -487,7 +483,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
             .read(ardia_state::BrowserState::tab_diff_snapshot),
     );
     let weak = Arc::downgrade(engine);
-    let shared = shared_folders(coordinator).map(|s| Arc::downgrade(&s));
     let topics = Topics::TABS
         | Topics::BOOKMARKS
         | Topics::SETTINGS
@@ -500,14 +495,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
         coordinator
             .store
             .subscribe(ardia_state::Interest::Topics(topics), move |update| {
-                if let Some(shared) = shared.as_ref().and_then(std::sync::Weak::upgrade)
-                    && update
-                        .changes
-                        .topics
-                        .intersects(Topics::TABS | Topics::GROUPS | Topics::WINDOWS | Topics::FOCUS)
-                {
-                    shared.note_store_change();
-                }
                 let Some(engine) = weak.upgrade() else { return };
                 let next = update.state.tab_diff_snapshot();
                 let prev = std::mem::replace(&mut *previous.lock(), next);
@@ -638,10 +625,7 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
         SyncAnswer::Failed("Sync isn’t available in this build.".to_owned()),
         move |engine| {
             super::actions::run(
-                &super::actions::ActionContext {
-                    engine: engine.clone(),
-                    app,
-                },
+                &super::actions::ActionContext::new(engine.clone(), app),
                 action,
             )
         },

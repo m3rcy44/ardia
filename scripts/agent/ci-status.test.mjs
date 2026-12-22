@@ -155,7 +155,7 @@ test("a STALE check is never green", (t) => {
 
 test("a watched old run survives the 400-run cap, and one failed lookup doesn't stop another reader", async (t) => {
   const { env, dir, setRuns } = fixture(t);
-  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "completed", conclusion: "success" })));
+  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "in_progress", conclusion: null })));
   writeJson(join(dir, "run-5.json"), { id: 5, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "old" });
   const ask = (id) =>
     new Promise((resolve) => {

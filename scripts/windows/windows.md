@@ -68,7 +68,19 @@ engine `prebuilt.json` pins, which sends `quitCancelled`, so the installer never
 quit. An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
 toast. It never starts while
 Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
-anything when it is still running, and otherwise installs and starts it again. The automatic toggle, the channel and
+anything when it is still running or another program keeps its files from being replaced, and otherwise installs and
+starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: for a file
+somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
+Windows refuses for a running program, and it never marks the real file (#11298). Setup closes programs that use its files
+only when one of them blocks a program file. Before it replaces a file, every install
+unpacks `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` and `chrome.dll` to its temporary folder and opens each as an image
+section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fails with an app-control error (4551 and its
+siblings), nothing is changed, and an update starts the installed Ardia again unless Windows is shutting down. Files setup can't
+unpack stop it the same way; any other error lets the install go on. An app-control block, found by setup or when Windows
+refuses the installer, is noted as `Updates\Ardia-Setup-<build>.exe.blocked` with the Windows error in it (-1 for
+files setup can't unpack), and the next
+launch explains it. An update only installs after the user asks for it, so a blocked one isn't retried on its own. The
+automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
 staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
 Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release

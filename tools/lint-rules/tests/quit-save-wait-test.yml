@@ -5,4 +5,5 @@ valid:
 invalid:
   - "fn tap(store: &BrowserStore) { store.flush_before_quit(SAVE_LIMIT); }"
   - "fn quit() { ardia_fs::durable::flush(SAVE_LIMIT); }"
+  - "fn quit() { ardia_fs::durable::flush_folder(folder, SAVE_LIMIT); }"
   - "fn quit() { ardia_fs::durable::end_folder_by(folder, deadline); }"

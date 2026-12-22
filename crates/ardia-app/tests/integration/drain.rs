@@ -38,6 +38,40 @@ fn nothing_reaches_the_profile_after_the_drain() {
 }
 
 #[test]
+fn a_session_that_may_end_saves_at_once_and_keeps_saving_when_it_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let store = Arc::new(store);
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
+    app.start();
+    let open = |url: &str| {
+        store
+            .dispatch(ardia_state::actions::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some(url.into()),
+                frame: None,
+            })
+            .unwrap();
+    };
+    let saved = || std::fs::read_to_string(dir.path().join("session.json")).unwrap_or_default();
+    for url in [
+        "https://before-sign-out.example/",
+        "https://sign-out-was-cancelled.example/",
+    ] {
+        open(url);
+        app.save_before_the_session_ends();
+        assert!(saved().contains(url), "{url} wasn't saved at once");
+    }
+    let later = "https://saved-as-usual.example/";
+    open(later);
+    assert!(store.flush(Duration::from_secs(5)));
+    assert!(saved().contains(later));
+    assert!(ardia_app::boot::drain_profile_writers(&app));
+}
+
+#[test]
 fn a_change_queued_just_before_quitting_is_on_disk_after_the_drain() {
     let dir = tempfile::tempdir().unwrap();
     let url = "https://queued-at-quit.example/";

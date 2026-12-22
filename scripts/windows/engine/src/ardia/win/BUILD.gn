@@ -115,6 +115,7 @@ source_set("win") {
     "public/EngineApi.h",
     "renderer_efficiency.cc",
     "renderer_efficiency.h",
+    "start_failure.h",
     "tab_calls.cc",
     "tab_calls.h",
     "tab_events.cc",

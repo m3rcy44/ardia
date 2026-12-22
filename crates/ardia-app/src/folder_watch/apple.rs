@@ -1,6 +1,7 @@
 #[path = "macos.rs"]
 mod backend;
 mod paths;
+mod stopping;
 #[cfg(test)]
 mod streams;
 

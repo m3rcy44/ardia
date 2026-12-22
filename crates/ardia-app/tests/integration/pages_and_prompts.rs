@@ -1,7 +1,6 @@
 #![cfg_attr(not(unix), allow(unused_imports))]
 
 use std::io::Cursor;
-use std::path::PathBuf;
 
 use ardia_app::menu_bridge::{IDC_INSTALL_PWA, IDC_OPEN_IN_PWA_WINDOW, IDC_PRINT, IDC_SAVE_PAGE};
 use ardia_engine::mock::MockCall;
@@ -708,26 +707,11 @@ fn history_and_bookmarks_open_from_the_menu_without_duplicates() {
 
 #[test]
 #[cfg(unix)]
-fn open_file_print_and_save_go_through_the_engine() {
+fn print_and_save_go_through_the_engine() {
     let h = Harness::new("pages");
     let window = h.window();
     let tab = h.open(&window, "https://doc.example/");
     let live = h.live(&tab);
-    h.engine.set_chosen_files([
-        PathBuf::from("/tmp/ardia notes.html"),
-        PathBuf::from("relative.txt"),
-    ]);
-    h.app.run_command("openFile", None).unwrap();
-    h.pump();
-    assert!(
-        h.engine
-            .calls()
-            .contains(&MockCall::ChooseFilesToOpen(None))
-    );
-    let opened: Vec<String> = h.state().tabs.values().map(|t| t.url.clone()).collect();
-    assert!(opened.contains(&"file:///tmp/ardia%20notes.html".to_owned()));
-    assert!(opened.iter().all(|url| !url.contains("relative")));
-
     h.app
         .dispatch_action(Action::ActivateTab { tab: tab.clone() })
         .unwrap();

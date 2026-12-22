@@ -106,6 +106,7 @@ impl AppCoordinator {
             refuse("no window");
             return;
         };
+        self.note_offered_link_click(&offer);
         match engine.adopt_offer(engine_window, &offer.id) {
             Ok(tab) => {
                 let mut bridge = self.bridge.lock();

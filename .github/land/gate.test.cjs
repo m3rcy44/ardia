@@ -326,19 +326,20 @@ function workflowName(text) {
   return /^name: (.+)$/m.exec(text)[1].trim();
 }
 
-test("the gate re-runs when any pull request workflow finishes", () => {
+test("the Land workflow avoids per-check trigger storms and relies on PR events, schedule, and dispatch", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  const listed = [.../workflow_run:\n[\s\S]*?workflows:\n((?:\s+- .+\n)+)/.exec(land)[1].matchAll(/- (.+)/g)].map(([, name]) => name.trim()).sort();
-  const expected = fs
+  const doc = YAML.parse(land);
+  assert.deepEqual(Object.keys(doc.on).sort(), ["pull_request_target", "schedule", "workflow_dispatch"]);
+  assert.equal(doc.on.workflow_run, undefined);
+  assert.equal(doc.on.check_run, undefined);
+  assert.equal(doc.on.issue_comment, undefined);
+  const workflows = fs
     .readdirSync(WORKFLOWS)
     .filter((name) => name.endsWith(".yml") && name !== "land.yml" && name !== "stale.yml")
     .map((name) => fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))
     .filter((text) => /^ {2}(pull_request|pull_request_target):/m.test(text))
-    .map(workflowName)
-    .sort();
-  assert.deepEqual(listed, expected);
-  assert.ok(!listed.includes("Stale pull requests"));
-  assert.ok(expected.includes(gate.ANCHOR_WORKFLOW));
+    .map(workflowName);
+  assert.ok(workflows.includes(gate.ANCHOR_WORKFLOW));
 });
 
 test("the anchor workflow runs on every pull request, with no path filter", () => {
@@ -366,7 +367,10 @@ test("a PR waiting to land needs a merge check that really ran on its head", () 
   const skipped = mergeCheck({ id: 80, suiteId: 80, conclusion: "SKIPPED" });
   for (const checks of [[], [skipped], [older, skipped], [{ ...mergeCheck(), app: "someone-else" }], [run(gate.MERGE_CHECK.workflow, "gate")]]) {
     assert.equal(verdict(...checks).state, "pending");
-    assert.match(verdict(...checks).reasons.join("\n"), /Merge check hasn't tested this head/);
+    const reason = verdict(...checks).reasons.join("\n");
+    assert.match(reason, /Merge check hasn't tested this head/);
+    assert.match(reason, /update the branch from `main` or push a new commit/);
+    assert.doesNotMatch(reason, /remove `land` and add it again/);
   }
   assert.deepEqual([verdict(older).state, verdict(mergeCheck({ status: "IN_PROGRESS", conclusion: "" })).state, verdict(older, mergeCheck({ id: 90, suiteId: 90 })).state], ["failure", "pending", "success"]);
   assert.doesNotMatch(evalGate({ contexts: others, optedIn: false }).reasons.join("\n"), /Merge check/);
@@ -403,22 +407,16 @@ test("the Land workflow never checks out or runs pull request code", () => {
   assert.equal(workflowName(land), gate.GATE_WORKFLOW);
 });
 
-test("the gate runs on workflow reruns and completions, and on non-advisory external check restarts and completions", () => {
+test("the gate filters label events to gate labels while polling checks and Codex inside serve()", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
   const doc = YAML.parse(land);
-  assert.match(land, /workflow_run:\n {4}types: \[in_progress, completed\]/);
-  assert.match(land, /check_run:\n {4}types: \[rerequested, completed\]/);
+  assert.deepEqual(doc.on.pull_request_target, { types: ["opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled", "unlabeled"] });
+  assert.equal(doc.on.workflow_run, undefined);
+  assert.equal(doc.on.check_run, undefined);
+  assert.equal(doc.on.issue_comment, undefined);
   const condition = doc.jobs.evaluate.if;
-  assert.match(condition, /\(github\.event\.action != 'in_progress' \|\| github\.event\.workflow_run\.run_attempt > 1\)/);
-  assert.match(condition, /!contains\(fromJSON\('\["github-actions","coderabbitai","greptile-apps","blacksmith-sh"\]'\), github\.event\.check_run\.app\.slug\)/);
-});
-
-test("Codex creating or editing its review summary re-runs the gate, and no one else's PR comment does", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  const doc = YAML.parse(land);
-  assert.deepEqual(doc.on.issue_comment, { types: ["created", "edited"] });
-  const condition = doc.jobs.evaluate.if;
-  assert.match(condition, /\(github\.event_name != 'issue_comment' \|\|\s+\(github\.event\.issue\.pull_request && contains\(github\.event\.issue\.labels\.\*\.name, 'land'\) && github\.event\.comment\.user\.login == 'chatgpt-codex-connector\[bot\]'\)\)/);
+  assert.match(condition, /github\.event_name != 'pull_request_target'/);
+  assert.match(condition, /github\.event\.action != 'labeled' && github\.event\.action != 'unlabeled'/);
   assert.ok(`${gate.CODEX_APP}[bot]` === "chatgpt-codex-connector[bot]");
   assert.doesNotMatch(String(doc.jobs.labels.if), /issue_comment/);
   assert.equal(doc.jobs.nudge.if, "github.event_name == 'pull_request_target' && contains(fromJSON('[\"opened\",\"synchronize\",\"reopened\",\"ready_for_review\"]'), github.event.action)");
@@ -740,6 +738,61 @@ test("a waiting PR is read again every minute until its checks finish, without a
   await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
   assert.deepEqual(writes(github).map(({ kind, params }) => [kind, params.conclusion]), [["update", "success"]]);
   assert.equal(clock.minutes(), 8);
+});
+
+test("serve() turns a PR green within two minutes after its last check and Codex review finish, with no workflow_run or issue_comment trigger", async () => {
+  const clock = serveClock();
+  const pull = graphNode({
+    number: 11,
+    head: sha(11),
+    codex: { status: "running", has_any_findings: null, has_unresolved_findings: null },
+    contexts: [conventionsNode, mergeNode, runningNode],
+  });
+  let gateWritten = null;
+  let greenAtMinute = null;
+  const syncContexts = () => {
+    const check = clock.minutes() >= 4 ? { ...failedNode, conclusion: "SUCCESS" } : runningNode;
+    pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = gateWritten ? [conventionsNode, mergeNode, check, gateWritten] : [conventionsNode, mergeNode, check];
+    if (clock.minutes() >= 6) {
+      pull.comments = { totalCount: 1, nodes: [codexComment(sha(11), { status: "completed", has_any_findings: false, has_unresolved_findings: false })] };
+    }
+  };
+  const github = fakeGithub({
+    queue: () => {
+      syncContexts();
+      return [pull];
+    },
+    sweepPages: Array.from({ length: 20 }, () => ({ nodes: [] })),
+    pulls: { 11: pull },
+  });
+  const recordGate = (kind) => async (params) => {
+    github.calls.push({ kind, params });
+    gateWritten = gateNode(params.status === "completed" ? "COMPLETED" : "IN_PROGRESS", params.conclusion ? params.conclusion.toUpperCase() : null, params.output.title, 77);
+    if (params.conclusion === "success") greenAtMinute = clock.minutes();
+  };
+  github.rest.checks.create = recordGate("create");
+  github.rest.checks.update = recordGate("update");
+  const prContext = { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 11, head: { sha: sha(11) }, updated_at: new Date(clock.now()).toISOString() } } };
+  await gate.serve({ github, context: prContext, core: null, ...clock });
+  assert.equal(greenAtMinute, 6);
+  assert.ok(greenAtMinute - 6 <= 2);
+  assert.equal(writes(github).at(-1).params.conclusion, "success");
+});
+
+test("a shepherd wake dispatch gates both fork PRs (missing from associatedPullRequests) and reruns of failed jobs", async () => {
+  const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  const forkHead = sha(42);
+  const forkPull = graphNode({ number: 42, head: forkHead, contexts: [conventionsNode, mergeNode, waitingGate()] });
+  const forkGithub = fakeGithub({ pulls: { 42: forkPull }, search: { [forkHead]: [] }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  await gate.serve({ github: forkGithub, context: dispatch, core: null, sha: forkHead, numbers: "42", ...serveClock() });
+  assert.deepEqual(writes(forkGithub).map(({ kind, params }) => [kind, params.conclusion]), [["update", "success"]]);
+
+  const rerunHead = sha(43);
+  const passedRerun = { ...failedNode, databaseId: 90, checkSuite: { ...failedNode.checkSuite, databaseId: 91 }, conclusion: "SUCCESS" };
+  const rerunPull = graphNode({ number: 43, head: rerunHead, contexts: [conventionsNode, mergeNode, failedNode, passedRerun, gateNode("COMPLETED", "FAILURE", "Blocked: Failed: Mac / late")] });
+  const rerunGithub = fakeGithub({ pulls: { 43: rerunPull }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  await gate.serve({ github: rerunGithub, context: dispatch, core: null, sha: rerunHead, numbers: "43", ...serveClock() });
+  assert.deepEqual(writes(rerunGithub).map(({ kind, params }) => [kind, params.conclusion]), [["create", "success"]]);
 });
 
 test("a hold added between passes turns a green head red, and a stale read never turns it green again", async () => {

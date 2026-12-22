@@ -1,0 +1,164 @@
+A page that writes to the console without pause can no longer fill the main process's memory and take the whole
+browser down (#14103). Blink sends the browser one message for each console call, with nothing to slow it down, and
+messages that arrive faster than the browser's main thread handles them wait in memory. Each page now has an
+allowance for each second: 5,000 warnings and errors, and 5,000 other messages, counted apart so a flood of logs
+never hides an error, and 4 million characters for each of the two. A text, address or stack longer than 16,384
+characters is cut. The frames of a page that share its process share the allowance. When
+messages were left out, one warning says how many. DevTools gets its messages inside the page's process, before this
+point, so it still gets every one.
+
+--- a/third_party/blink/renderer/core/page/chrome_client_impl.h
++++ b/third_party/blink/renderer/core/page/chrome_client_impl.h
+@@ -36,6 +36,7 @@
+ 
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/time/time.h"
+ #include "cc/input/overscroll_behavior.h"
+ #include "third_party/blink/public/common/widget/constants.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink-forward.h"
+@@ -346,6 +347,37 @@
+ 
+   void SetCursorInternal(const ui::Cursor&, LocalFrame*);
+ 
++  struct ConsoleAllowance {
++    static constexpr uint32_t kMessages = 5000;
++    static constexpr uint32_t kUnits = 4000000;
++
++    bool Take(base::TimeTicks now, uint32_t length) {
++      if (started.is_null() || now - started >= base::Seconds(1)) {
++        started = now;
++        messages = 0;
++        units = 0;
++      }
++      if (messages >= kMessages || length > kUnits - units) {
++        return false;
++      }
++      ++messages;
++      units += length;
++      return true;
++    }
++
++    base::TimeTicks started;
++    uint32_t messages = 0;
++    uint32_t units = 0;
++  };
++
++  void SendConsoleMessage(LocalFrame* local_frame,
++                          mojom::ConsoleMessageLevel level,
++                          const String& message,
++                          unsigned line_number,
++                          const String& source_id,
++                          const String& stack_trace);
++  void ReportLeftOutConsoleMessages(LocalFrame* local_frame);
++
+   // Returns WebAutofillClient associated with the WebLocalFrame. This takes and
+   // returns nullable.
+   WebAutofillClient* AutofillClientFromFrame(LocalFrame*);
+@@ -376,6 +408,9 @@
+   bool did_request_non_empty_tool_tip_;
+   std::optional<bool> before_unload_confirm_panel_result_for_testing_;
+   HeapHashSet<WeakMember<CommitObserver>> commit_observers_;
++  ConsoleAllowance console_problems_;
++  ConsoleAllowance console_notes_;
++  uint64_t console_left_out_ = 0;
+ 
+   // On Mac and Android Java UI, the select popups are rendered by the
+   // browser.
+--- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
++++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+@@ -38,6 +38,8 @@
+ #include "base/check.h"
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "cc/animation/animation_host.h"
+ #include "cc/animation/animation_timeline.h"
+@@ -113,17 +115,21 @@
+ #include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
+ #include "third_party/blink/renderer/platform/graphics/touch_action.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
+ #include "third_party/blink/renderer/platform/instrumentation/resource_coordinator/document_resource_coordinator.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/scheduler/public/agent_group_scheduler.h"
+ #include "third_party/blink/renderer/platform/text/text_direction.h"
+ #include "third_party/blink/renderer/platform/web_test_support.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
++#include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
++#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_concatenate.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -480,6 +486,51 @@
+              log_level, url);
+ }
+ 
++void ChromeClientImpl::SendConsoleMessage(LocalFrame* local_frame,
++                                          mojom::ConsoleMessageLevel level,
++                                          const String& message,
++                                          unsigned line_number,
++                                          const String& source_id,
++                                          const String& stack_trace) {
++  constexpr wtf_size_t kLongestText = 16384;
++  const auto clipped = [](const String& text) {
++    return text.length() > kLongestText ? text.substr(0, kLongestText) : text;
++  };
++  const String text = clipped(message);
++  const String source = clipped(source_id);
++  const String stack = clipped(stack_trace);
++  const bool problem = level == mojom::ConsoleMessageLevel::kWarning ||
++                       level == mojom::ConsoleMessageLevel::kError;
++  ConsoleAllowance& allowance = problem ? console_problems_ : console_notes_;
++  if (allowance.Take(base::TimeTicks::Now(),
++                     text.length() + source.length() + stack.length())) {
++    local_frame->GetLocalFrameHostRemote().DidAddMessageToConsole(
++        level, text, static_cast<int32_t>(line_number), source, stack);
++    return;
++  }
++  Page* page = local_frame->GetPage();
++  if (!page || ++console_left_out_ > 1) {
++    return;
++  }
++  page->GetAgentGroupScheduler().DefaultTaskRunner()->PostDelayedTask(
++      FROM_HERE,
++      BindOnce(&ChromeClientImpl::ReportLeftOutConsoleMessages,
++               WrapWeakPersistent(this), WrapWeakPersistent(local_frame)),
++      base::Seconds(1));
++}
++
++void ChromeClientImpl::ReportLeftOutConsoleMessages(LocalFrame* local_frame) {
++  const uint64_t left_out = std::exchange(console_left_out_, 0);
++  if (!local_frame || !local_frame->IsAttached()) {
++    return;
++  }
++  local_frame->GetLocalFrameHostRemote().DidAddMessageToConsole(
++      mojom::ConsoleMessageLevel::kWarning,
++      StrCat({"Ardia left out ", String::Number(left_out),
++              " console messages because this page sent too many at once."}),
++      0, String(), String());
++}
++
+ void ChromeClientImpl::AddMessageToConsole(LocalFrame* local_frame,
+                                            mojom::ConsoleMessageSource source,
+                                            mojom::ConsoleMessageLevel level,
+@@ -488,9 +539,8 @@
+                                            const String& source_id,
+                                            const String& stack_trace) {
+   if (!message.IsNull()) {
+-    local_frame->GetLocalFrameHostRemote().DidAddMessageToConsole(
+-        level, message, static_cast<int32_t>(line_number), source_id,
+-        stack_trace);
++    SendConsoleMessage(local_frame, level, message, line_number, source_id,
++                       stack_trace);
+   }
+ 
+   WebLocalFrameImpl* frame = WebLocalFrameImpl::FromFrame(local_frame);

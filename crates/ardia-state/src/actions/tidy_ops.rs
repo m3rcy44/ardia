@@ -103,6 +103,12 @@ impl Tx<'_> {
         }
         if !present.is_empty() {
             self.remove_from_groups(present.clone())?;
+            let loose: HashSet<TabId> = self
+                .with_split_partners(present.clone())
+                .into_iter()
+                .collect();
+            let next = groups::leave_groups(&self.s.groups, &loose);
+            self.set_groups(next);
         }
         let pins = tidied.scope == crate::tidy::TidyScope::Pins;
         if pins {

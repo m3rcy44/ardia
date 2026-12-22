@@ -166,6 +166,24 @@ jobs:
           (rc=0; gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/pr-shepherd.yml/runs?head_sha=$GPUI_REF&per_page=100" \
             --jq '.workflow_runs[].id' >"$pf/shep" 2>&1 || rc=$?; echo "$rc" >"$pf/shep.rc") &
           p_shep=$!
+          read_non_commit_runs() {
+            local ev p_list=()
+            for ev in pull_request_target issue_comment issues workflow_run; do
+              (rc=0; gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GPUI_REF&event=$ev&per_page=100" \
+                --jq '.workflow_runs[].id' >"$pf/ev-$ev" 2>&1 || rc=$?; echo "$rc" >"$pf/ev-$ev.rc") &
+              p_list+=($!)
+            done
+            wait "${p_list[@]}" || true
+            for ev in pull_request_target issue_comment issues workflow_run; do
+              if [ "$(cat "$pf/ev-$ev.rc")" != 0 ]; then
+                cat "$pf/ev-$ev"
+                return 1
+              fi
+              cat "$pf/ev-$ev"
+            done
+          }
+          (rc=0; read_non_commit_runs >"$pf/noncommit" 2>&1 || rc=$?; echo "$rc" >"$pf/noncommit.rc") &
+          p_noncommit=$!
           read_checks() {
             local endpoint="repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs?per_page=100"
             if [ "$promoted" = true ] && .github/release/check-runs.sh "$endpoint" >"$pf/parallel-checks" 2>"$pf/parallel-errors"; then
@@ -205,7 +223,7 @@ jobs:
             [ -n "$carried" ] || fail "the port commit $GPUI_REF has no successful full GPUI run from a main or release-tag push, and no main commit before it with one leaves gpui.yml's paths as they are"
             echo "::notice::gpui.yml skipped $GPUI_REF because it touches none of its paths; its full GPUI run is $carried's, which has the same GPUI sources"
           fi
-          wait "$p_rel" "$p_sched" "$p_shep" "$p_checks" "$p_node" "$p_tag" "$p_tree" "$p_ltree" || true
+          wait "$p_rel" "$p_sched" "$p_shep" "$p_noncommit" "$p_checks" "$p_node" "$p_tag" "$p_tree" "$p_ltree" || true
           [ -z "$p_latest" ] || wait "$p_latest" || true
           release_runs=$(cat "$pf/rel")
           [ "$(cat "$pf/rel.rc")" = 0 ] || fail "couldn't read the release.yml runs of the port commit $GPUI_REF: $release_runs"
@@ -213,12 +231,14 @@ jobs:
           [ "$(cat "$pf/sched.rc")" = 0 ] || fail "couldn't read the scheduled runs on the port commit $GPUI_REF: $scheduled_runs"
           shepherd_runs=$(cat "$pf/shep")
           [ "$(cat "$pf/shep.rc")" = 0 ] || fail "couldn't read the PR shepherd runs on the port commit $GPUI_REF: $shepherd_runs"
+          non_commit_runs=$(cat "$pf/noncommit")
+          [ "$(cat "$pf/noncommit.rc")" = 0 ] || fail "couldn't read the PR/issue-event runs on the port commit $GPUI_REF: $non_commit_runs"
           raw_runs=$(cat "$pf/checks")
           [ "$(cat "$pf/checks.rc")" = 0 ] || fail "couldn't read the checks of the port commit $GPUI_REF: $raw_runs"
           filter_runs() {
-            awk -F'\t' -v self_id="${GITHUB_RUN_ID:-}" -v rel="$1 $(tr '\n' ' ' <<<"$2") $(tr '\n' ' ' <<<"$3")" 'BEGIN { n = split(rel, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1; if (self_id != "") skip[self_id] = 1 } NF >= 4 { id = $1 + 0; name = $4; url = $5; if (name == "evaluate" || name == "Land gate" || name == "Command" || name == "labels" || name == "Delete the scratch branch") next; if (match(url, /\/actions\/runs\/[0-9]+/)) { rid = substr(url, RSTART + 14, RLENGTH - 14); if (rid in skip) next } if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$4"
+            awk -F'\t' -v self_id="${GITHUB_RUN_ID:-}" -v rel="$1 $(tr '\n' ' ' <<<"$2") $(tr '\n' ' ' <<<"$3") $(tr '\n' ' ' <<<"$4")" 'BEGIN { n = split(rel, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1; if (self_id != "") skip[self_id] = 1 } NF >= 4 { id = $1 + 0; name = $4; url = $5; if (name == "evaluate" || name == "Land gate" || name == "Command" || name == "labels" || name == "Delete the scratch branch") next; if (match(url, /\/actions\/runs\/[0-9]+/)) { rid = substr(url, RSTART + 14, RLENGTH - 14); if (rid in skip) next } if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$5"
           }
-          runs=$(filter_runs "$release_runs" "$scheduled_runs" "$shepherd_runs" "$raw_runs")
+          runs=$(filter_runs "$release_runs" "$scheduled_runs" "$shepherd_runs" "$non_commit_runs" "$raw_runs")
           failed=$(awk '/^completed / && !/^completed (success|skipped|neutral) /' <<<"$runs")
           [ -z "$failed" ] || fail "the port commit $GPUI_REF has failed checks: $(head -3 <<<"$failed" | tr '\n' ';')"
           unfinished=$(awk '!/^completed / && NF' <<<"$runs")
@@ -245,18 +265,22 @@ jobs:
             (rc=0; gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/pr-shepherd.yml/runs?head_sha=$GPUI_REF&per_page=100" \
               --jq '.workflow_runs[].id' >"$pf/shep" 2>&1 || rc=$?; echo "$rc" >"$pf/shep.rc") &
             p_shep=$!
+            (rc=0; read_non_commit_runs >"$pf/noncommit" 2>&1 || rc=$?; echo "$rc" >"$pf/noncommit.rc") &
+            p_noncommit=$!
             (rc=0; read_checks >"$pf/checks" 2>&1 || rc=$?; echo "$rc" >"$pf/checks.rc") &
             p_checks=$!
-            wait "$p_rel" "$p_sched" "$p_shep" "$p_checks" || true
+            wait "$p_rel" "$p_sched" "$p_shep" "$p_noncommit" "$p_checks" || true
             release_runs=$(cat "$pf/rel")
             [ "$(cat "$pf/rel.rc")" = 0 ] || fail "couldn't read the release.yml runs of the port commit $GPUI_REF: $release_runs"
             scheduled_runs=$(cat "$pf/sched")
             [ "$(cat "$pf/sched.rc")" = 0 ] || fail "couldn't read the scheduled runs on the port commit $GPUI_REF: $scheduled_runs"
             shepherd_runs=$(cat "$pf/shep")
             [ "$(cat "$pf/shep.rc")" = 0 ] || fail "couldn't read the PR shepherd runs on the port commit $GPUI_REF: $shepherd_runs"
+            non_commit_runs=$(cat "$pf/noncommit")
+            [ "$(cat "$pf/noncommit.rc")" = 0 ] || fail "couldn't read the PR/issue-event runs on the port commit $GPUI_REF: $non_commit_runs"
             raw_runs=$(cat "$pf/checks")
             [ "$(cat "$pf/checks.rc")" = 0 ] || fail "couldn't read the checks of the port commit $GPUI_REF: $raw_runs"
-            runs=$(filter_runs "$release_runs" "$scheduled_runs" "$shepherd_runs" "$raw_runs")
+            runs=$(filter_runs "$release_runs" "$scheduled_runs" "$shepherd_runs" "$non_commit_runs" "$raw_runs")
             failed=$(awk '/^completed / && !/^completed (success|skipped|neutral) /' <<<"$runs")
             [ -z "$failed" ] || fail "the port commit $GPUI_REF has failed checks: $(head -3 <<<"$failed" | tr '\n' ';')"
             unfinished=$(awk '!/^completed / && NF' <<<"$runs")
@@ -2091,6 +2115,7 @@ jobs:
             /scripts/lib/paths.sh
             /scripts/lib/releases.sh
             /scripts/lib/launchservices.sh
+            /scripts/lib/control-start.mjs
             /scripts/lib/instance.mjs
             /scripts/lib/launchEnv.mjs
             /scripts/lib/pid.mjs

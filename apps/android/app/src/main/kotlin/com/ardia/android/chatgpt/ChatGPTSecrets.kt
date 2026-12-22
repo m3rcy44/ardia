@@ -12,7 +12,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class ChatGPTSecrets(private val directory: File, private val alias: String = ALIAS) {
+class ChatGPTSecrets(private val alias: String = ALIAS, folder: () -> File) {
+    private val directory by lazy(folder)
+
     fun load(name: String): ByteArray? {
         if (!isName(name)) return null
         val box = runCatching { AtomicFile(file(name)).readFully() }.getOrNull() ?: return null

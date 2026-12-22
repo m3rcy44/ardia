@@ -131,6 +131,7 @@ pub enum TabAction {
     },
     RunAutoArchive {
         interval: AutoArchiveInterval,
+        in_use: Vec<String>,
     },
 }
 
@@ -242,6 +243,12 @@ impl Store {
 
     pub fn with_tabs<R>(&self, f: impl FnOnce(&TabsData) -> R) -> R {
         f(&self.tabs.read())
+    }
+
+    #[cfg(feature = "lock-probe")]
+    #[must_use]
+    pub fn tabs_are_locked(&self) -> bool {
+        self.tabs.is_locked()
     }
 
     #[must_use]

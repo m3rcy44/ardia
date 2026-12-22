@@ -2684,16 +2684,10 @@ mod tests {
         assert!(!unsafe { wake_tab_object_if_sleeping(std::ptr::null_mut()) });
     }
 
-    #[test]
-    fn document_commit_dismisses_popup_sheets_and_clears_early_asks() {
-        unsafe extern "C" {
-            fn ardia_bridge_test_popup_external_ask_commit_cleanup(
-                out_error: *mut *mut c_char,
-            ) -> bool;
-        }
+    fn assert_bridge_test(run: unsafe extern "C" fn(*mut *mut c_char) -> bool) {
         let _slot = HOST_SLOT.lock();
         let mut error = std::ptr::null_mut();
-        let ok = unsafe { ardia_bridge_test_popup_external_ask_commit_cleanup(&mut error) };
+        let ok = unsafe { run(&mut error) };
         let detail = if error.is_null() {
             String::new()
         } else {
@@ -2706,5 +2700,21 @@ mod tests {
             text
         };
         assert!(ok, "{detail}");
+    }
+
+    unsafe extern "C" {
+        fn ardia_bridge_test_popup_external_ask_commit_cleanup(out_error: *mut *mut c_char)
+        -> bool;
+        fn ardia_bridge_test_lost_panel_sessions(out_error: *mut *mut c_char) -> bool;
+    }
+
+    #[test]
+    fn document_commit_dismisses_popup_sheets_and_clears_early_asks() {
+        assert_bridge_test(ardia_bridge_test_popup_external_ask_commit_cleanup);
+    }
+
+    #[test]
+    fn a_lost_save_panel_knows_the_session_of_page_popups() {
+        assert_bridge_test(ardia_bridge_test_lost_panel_sessions);
     }
 }

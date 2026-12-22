@@ -19,7 +19,7 @@ interface TelemetryStore {
 }
 
 class PreferencesTelemetryStore(context: Context) : TelemetryStore {
-    private val preferences = (context.applicationContext ?: context).getSharedPreferences("ardia-native-telemetry", Context.MODE_PRIVATE)
+    private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     override fun read(key: String): String? = preferences.getString(key, null)
 
@@ -27,6 +27,10 @@ class PreferencesTelemetryStore(context: Context) : TelemetryStore {
         val edit = preferences.edit()
         if (value == null) edit.remove(key) else edit.putString(key, value)
         edit.apply()
+    }
+
+    companion object {
+        const val FILE = "ardia-native-telemetry"
     }
 }
 

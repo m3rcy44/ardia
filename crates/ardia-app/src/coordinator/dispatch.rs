@@ -6,6 +6,7 @@ use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
 
 use super::{AppCoordinator, ContainerData, ShellEffect};
+use crate::idle_profiles::DeletedProfile;
 
 impl AppCoordinator {
     fn flush_frames_of(&self, tabs: &[TabId]) {
@@ -259,31 +260,16 @@ impl AppCoordinator {
                 }
             }
             Intent::DeleteProfile {
-                profile,
                 webkit_store,
-                folder,
-                engine_profile,
-                shared_engine,
-                shared_containers,
-                stays,
-                name,
+                deleted,
             } => {
-                for container in shared_containers {
-                    self.delete_container_data(container);
-                }
-                self.advance_webkit_profile_binding_epoch(&profile);
+                let profile = &deleted.note.profile;
+                self.advance_webkit_profile_binding_epoch(profile);
                 self.forget_webkit_cookie_profile(&webkit_store);
-                self.forget_profile_binding(&profile);
-                if !stays {
-                    self.delete_engine_profile(engine_profile, &folder, name);
-                } else if let Some(kept) = engine_profile {
-                    self.close_blocker_for_profile(kept);
-                    self.release_hidden_of_profile(kept);
-                } else if let Some(shared_engine) = shared_engine {
-                    self.leave_to_idle_sweep(folder, shared_engine);
-                }
+                self.forget_profile_binding(profile);
+                self.delete_profile_once_saved(deleted);
             }
-            Intent::DeleteContainer(container) => self.delete_container_data(container),
+            Intent::DeleteContainer(container) => drop(self.delete_container_data(container)),
             Intent::ShareProfileData {
                 profile,
                 previous_key,
@@ -448,14 +434,8 @@ enum Intent {
     NavigateIfMoved,
     Duplicate(TabId),
     DeleteProfile {
-        profile: ProfileId,
         webkit_store: String,
-        folder: String,
-        engine_profile: Option<EngineProfileId>,
-        shared_engine: Option<EngineProfileId>,
-        shared_containers: Vec<ContainerData>,
-        stays: bool,
-        name: String,
+        deleted: DeletedProfile,
     },
     DeleteContainer(ContainerData),
     ShareProfileData {
@@ -486,32 +466,21 @@ impl Intent {
             ),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
-                let folder = coordinator.profile_folder(&state, profile);
-                let shared_containers = state
-                    .profiles
-                    .get(profile)
-                    .filter(|_| folder.shared)
-                    .map(|owner| {
-                        owner
-                            .containers
-                            .iter()
-                            .map(|c| coordinator.container_data(&state, profile, &c.id))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let Some(note) = coordinator.note_for_deleting(&state, profile) else {
+                    return Intent::None;
+                };
+                let containers = note
+                    .containers
+                    .iter()
+                    .map(|container| coordinator.container_data(&state, profile, container))
+                    .collect();
                 Intent::DeleteProfile {
-                    shared_containers,
-                    profile: profile.clone(),
-                    webkit_store: state.engine_profile(profile),
-                    engine_profile: folder.current_engine.filter(|_| !folder.shared),
-                    shared_engine: folder.current_engine.filter(|_| folder.shared),
-                    stays: folder.stays,
-                    folder: folder.name,
-                    name: state
-                        .profiles
-                        .get(profile)
-                        .map(|p| p.name.to_string())
-                        .unwrap_or_default(),
+                    webkit_store: note.data.clone(),
+                    deleted: DeletedProfile {
+                        engine: coordinator.engine_profile(profile),
+                        containers,
+                        note,
+                    },
                 }
             }
             Action::DeleteContainer { profile, container } => {

@@ -198,19 +198,19 @@ impl SharedFolders {
                     tabs: removals.removed,
                 });
             }
-            let mut level = merged.level;
-            let after = store.snapshot();
-            if let Some((next, _)) = sf::with_folder(
-                &s,
-                &after,
-                &group,
-                &mut level,
-                &local,
-                store.ids(),
-                ardia_state::store::now_ms(),
-            ) {
-                store.replace(next);
-            }
+            let mut level = merged.level.clone();
+            store.edit(|after| {
+                level.clone_from(&merged.level);
+                sf::with_folder(
+                    &s,
+                    after,
+                    &group,
+                    &mut level,
+                    &local,
+                    store.ids(),
+                    ardia_state::store::now_ms(),
+                )
+            });
             Some((level, merged.waiting, group))
         };
         match self.main.upgrade() {

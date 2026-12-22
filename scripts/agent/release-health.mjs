@@ -5,12 +5,17 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { APP_LIBS, APP_SOURCES, HISTORY_SOURCE } from "../../apps/site/src/data/telemetry.ts";
-import { CRASHED_VERSION, compareBuilds, comparisonSql, formatComparison, nightliesSql, previousNightly } from "./release-baseline.mjs";
+import { REPO } from "../lib/repo.mjs";
+import { buildVersions } from "../symbols/build-versions.mjs";
+import { releasedSql } from "../telemetry-causes.mjs";
+import { NO_BUILD_IDS, compareBuilds, comparisonSql, crashedVersion, formatComparison, nightliesSql, previousNightly } from "./release-baseline.mjs";
 
 export const USAGE = `usage: node scripts/agent/release-health.mjs --version <ver> [options]
 
 Post-release ClickHouse telemetry health verdict for a shipped Ardia desktop version.
 Runs event-indexed queries against telemetry.events via scripts/telemetry-sql.mjs.
+A Mac crash counts under the version its build ID was published with, because its report can name a newer one.
+The published build IDs are downloaded once and kept in dist/frame-symbols.
 
   --version <ver>         target desktop version, e.g. 0.2.52-nightly.2 (required)
   --since <hours>         lookback window in hours (default: 24; also accepts 24h)
@@ -132,7 +137,7 @@ export function parseCliArgs(argv) {
   };
 }
 
-export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
+export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS, builds }) {
   const safeVersion = validateVersion(version);
   const safeHours = parseSinceHours(sinceHours);
   const windowClause = `timestamp > now() - INTERVAL ${safeHours} HOUR`;
@@ -146,7 +151,7 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
     [
       "SELECT count() AS crashes, uniqExact(distinct_id) AS affected_users",
       "FROM telemetry.events",
-      `WHERE event = '$exception' AND ${APP_FILTER} AND ${CRASHED_VERSION} = '${safeVersion}' AND ${windowClause}`,
+      `WHERE event = '$exception' AND ${APP_FILTER} AND ${crashedVersion(builds)} = '${safeVersion}' AND ${windowClause}`,
     ].join(" "),
     [
       "SELECT replaceRegexpAll(properties['$exception_types'], '[\\r\\n\\t]+', ' ') AS type,",
@@ -154,7 +159,7 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
       "replaceRegexpAll(properties['source'], '[\\r\\n\\t]+', ' ') AS mechanism,",
       "count() AS crashes, uniqExact(distinct_id) AS affected_users",
       "FROM telemetry.events",
-      `WHERE event = '$exception' AND ${APP_FILTER} AND ${CRASHED_VERSION} = '${safeVersion}' AND ${windowClause}`,
+      `WHERE event = '$exception' AND ${APP_FILTER} AND ${crashedVersion(builds)} = '${safeVersion}' AND ${windowClause}`,
       "GROUP BY type, message, mechanism",
       "ORDER BY crashes DESC, affected_users DESC",
       "LIMIT 10",
@@ -444,6 +449,7 @@ export function formatReport(result) {
     `Crashes:  ${result.crashes.count} ($exception), ${result.crashes.affectedUsers} affected users, ${crashFreeText} crash-free launches (${result.crashes.crashRatePct.toFixed(2)}% crash rate, max ${result.thresholds.maxCrashRatePct.toFixed(2)}%)`,
     `Freezes:  ${result.freezes.count} (app_freeze), ${result.freezes.affectedUsers} affected users (${result.freezes.freezeRatePct.toFixed(2)}% freeze rate, max ${result.thresholds.maxFreezeRatePct.toFixed(2)}%)`,
   );
+  if (result.buildIdsRead === false) lines.push(`  ${NO_BUILD_IDS}`);
   if (result.crashes.top.length > 0) {
     lines.push("", "Top crashes:");
     result.crashes.top.forEach((entry, index) => {
@@ -455,26 +461,33 @@ export function formatReport(result) {
   return lines.join("\n");
 }
 
-export async function checkReleaseHealth(options, { runner = runTelemetrySql } = {}) {
-  const queries = buildQueries({ version: options.version, sinceHours: options.sinceHours });
+export async function publishedBuilds({ runner = runTelemetrySql, read = buildVersions, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const [released] = await runner([releasedSql.replace(/\s+/g, " ")]);
+  return read({ versions: released.map(([version]) => version), repo: REPO, cache: resolve(HERE, "../../dist/frame-symbols"), log });
+}
+
+export async function checkReleaseHealth(options, { runner = runTelemetrySql, resolver = async () => new Map() } = {}) {
+  const builds = await resolver();
+  const queries = buildQueries({ version: options.version, sinceHours: options.sinceHours, builds });
   const rawResult = await runner(queries);
   const sections = typeof rawResult === "string" ? parseTelemetrySqlOutput(rawResult, queries.length) : rawResult;
   const metrics = parseMetrics(sections);
-  return evaluateHealth(metrics, options);
+  return { ...evaluateHealth(metrics, options), buildIdsRead: builds.size > 0 };
 }
 
-export async function checkAgainst({ version, against, sinceHours, strict = false }, { runner = runTelemetrySql } = {}) {
+export async function checkAgainst({ version, against, sinceHours, strict = false }, { runner = runTelemetrySql, resolver = async () => new Map() } = {}) {
   const ask = async (sql) => {
     const query = sql.replace(/\s+/g, " ");
     const result = await runner([query]);
     return (typeof result === "string" ? parseTelemetrySqlOutput(result, 1) : result)[0];
   };
   const earlier = against === "previous" ? previousNightly(await ask(nightliesSql(APP_FILTER)), version) : against;
-  const compared = compareBuilds(await ask(comparisonSql(version, earlier, sinceHours, APP_FILTER)), { version, against: earlier });
-  return { ...compared, exitCode: compared.verdict === "ALERT" ? 1 : compared.verdict === "INSUFFICIENT_DATA" && strict ? 2 : 0 };
+  const builds = await resolver();
+  const compared = compareBuilds(await ask(comparisonSql(version, earlier, sinceHours, APP_FILTER, builds)), { version, against: earlier });
+  return { ...compared, buildIdsRead: builds.size > 0, exitCode: compared.verdict === "ALERT" ? 1 : compared.verdict === "INSUFFICIENT_DATA" && strict ? 2 : 0 };
 }
 
-export async function runCli(argv, { runner = runTelemetrySql, stdout = (text) => process.stdout.write(`${text}\n`), stderr = (text) => process.stderr.write(`${text}\n`) } = {}) {
+export async function runCli(argv, { runner = runTelemetrySql, resolver, stdout = (text) => process.stdout.write(`${text}\n`), stderr = (text) => process.stderr.write(`${text}\n`) } = {}) {
   let options;
   try {
     options = parseCliArgs(argv);
@@ -487,7 +500,7 @@ export async function runCli(argv, { runner = runTelemetrySql, stdout = (text) =
     return 0;
   }
   try {
-    const result = await (options.against ? checkAgainst : checkReleaseHealth)(options, { runner });
+    const result = await (options.against ? checkAgainst : checkReleaseHealth)(options, { runner, resolver });
     stdout(options.json ? JSON.stringify(result, null, 2) : (options.against ? formatComparison : formatReport)(result));
     return result.exitCode;
   } catch (error) {
@@ -497,6 +510,6 @@ export async function runCli(argv, { runner = runTelemetrySql, stdout = (text) =
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const exitCode = await runCli(process.argv.slice(2));
+  const exitCode = await runCli(process.argv.slice(2), { resolver: publishedBuilds });
   process.exit(exitCode);
 }

@@ -28,6 +28,7 @@
 #include "chrome/browser/ardia/ac_cli_page_script_id.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
+#include "chrome/browser/ardia/ac_console_allowance.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "cli_policy_shim.h"
@@ -485,8 +486,44 @@ void TestPageSignalsDispatch() {
 
 }
 
+void TestAConsoleFloodIsLeftOutAndCounted() {
+  using Level = blink::mojom::ConsoleMessageLevel;
+  content::RenderFrameHost rfh;
+  rfh.token = "FLOOD-1";
+  rfh.url = GURL("https://flood.test/");
+  content::WebContents wc;
+  wc.main_frame = &rfh;
+  wc.committed_url = GURL("https://flood.test/");
+  ardia::WatchConsoleOf(&wc);
+  constexpr int kFlood = 50000;
+  const int kept_before = ardia::ConsoleRingTotals().FindInt("captured").value_or(0);
+  for (int i = 0; i < kFlood; ++i) {
+    wc.NotifyConsoleMessage(&rfh, Level::kWarning, u"flood", 1, u"https://flood.test/a.js");
+  }
+  const int kept = ardia::ConsoleRingTotals().FindInt("captured").value_or(0) - kept_before;
+  CHECK(kept == ardia::ConsoleAllowance::kEachSecond);
+
+  auto during = ardia::ConsoleDelta(&wc, 0, std::nullopt, 200, false);
+  CHECK(during.has_value());
+  const base::ListValue* entries = during->FindList("entries");
+  CHECK(entries->size() == 200);
+  const base::DictValue& note = (*entries)[199].GetDict();
+  CHECK(*note.FindString("text") ==
+        ardia::LeftOutConsoleText(kFlood - ardia::ConsoleAllowance::kEachSecond));
+  CHECK(*note.FindString("level") == "warning");
+  CHECK(!*during->FindBool("more"));
+
+  base::TimeTicks::Advance(base::Seconds(1));
+  wc.NotifyConsoleMessage(&rfh, Level::kError, u"after the flood", 1, u"https://flood.test/a.js");
+  auto after = ardia::ConsoleDelta(&wc, static_cast<uint64_t>(*during->FindDouble("next")),
+                                   std::nullopt, 200, false);
+  CHECK(after->FindList("entries")->size() == 1);
+  CHECK(*(*after->FindList("entries"))[0].GetDict().FindString("text") == "after the flood");
+}
+
 int main() {
   TestSanitizeNetworkUrlAndFilter();
+  TestAConsoleFloodIsLeftOutAndCounted();
   TestNetworkRingCaptureWithholdingEvictionAndOtr();
   TestPageSignalsDispatch();
   std::puts("track b network ring scenarios passed");

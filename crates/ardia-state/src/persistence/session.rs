@@ -7,7 +7,7 @@ use crate::persistence::migrations::{
     ROW_KEYS, SESSION_VERSION, WRITTEN_SESSION_VERSION, listed_rows, migrate_session,
 };
 use crate::persistence::{DataDir, JsonProblem, Limits, PersistError, guard, version_field};
-use crate::profiles::Profile;
+use crate::profiles::{Profile, ProfileDataToDelete};
 use crate::settings::{Settings, SettingsMeta, with_retired_defaults};
 use crate::splits::SplitView;
 use crate::tabs::Tab;
@@ -28,10 +28,11 @@ pub const DAILY_BACKUPS_KEPT: usize = 7;
 pub const MIGRATION_BACKUPS_KEPT: usize = 3;
 pub const BACKUP_EVERY_MS: Millis = 24 * 60 * 60 * 1000;
 const TRANSIENT_KEYS: [&str; 3] = ["launchTab", "launchBackdrop", "linkProfile"];
-const KNOWN_KEYS: [&str; 23] = [
+const KNOWN_KEYS: [&str; 24] = [
     "profiles",
     "profileOrder",
     "orphanedProfileData",
+    "profileDataToDelete",
     "settings",
     "settingsMeta",
     "windows",
@@ -63,6 +64,7 @@ pub struct SessionData {
     pub profiles: IndexMap<ProfileId, Profile>,
     pub profile_order: Vec<ProfileId>,
     pub orphaned_profile_data: Vec<String>,
+    pub data_to_delete: Vec<ProfileDataToDelete>,
     pub settings: Settings,
     pub settings_meta: SettingsMeta,
     pub windows: IndexMap<WindowId, BrowserWindow>,
@@ -409,6 +411,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
         orphaned_profile_data: crate::json::strings(
             doc.shift_remove("orphanedProfileData").as_ref(),
         ),
+        data_to_delete: ProfileDataToDelete::rows(doc.shift_remove("profileDataToDelete")),
         settings,
         settings_meta,
         windows,

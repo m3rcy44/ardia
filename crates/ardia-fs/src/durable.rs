@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use plan::{Source, Step};
 pub use writer::{
-    Ended, end_folder_by, flush, flush_path, is_pending, restore_later, save_later, try_now,
+    Ended, end_folder_by, flush, flush_folder, flush_path, is_pending, restore_later, save_later,
+    try_now,
 };
 
 pub type Validate = fn(&[u8]) -> bool;

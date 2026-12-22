@@ -504,6 +504,13 @@ pub fn install(
         })
         .detach();
     }
+    {
+        let coordinator = coordinator.clone();
+        cx.on_session_end(move |step| match step {
+            gpui::SessionEnd::Asked => coordinator.save_before_the_session_ends(),
+            gpui::SessionEnd::Cancelled => coordinator.session_goes_on(),
+        });
+    }
     watch_closed_windows(coordinator.clone(), cx);
     if crate::hidden_frames::nudges_hidden_windows(coordinator.config().background) {
         crate::hidden_frames::keep_drawing(cx);

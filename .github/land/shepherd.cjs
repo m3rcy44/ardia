@@ -31,6 +31,9 @@ const LAND = "land";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
+const LAND_WORKFLOW = "land.yml";
+const ACTIVE_RUN_STATUSES = ["in_progress", "queued", "pending"];
+const MAX_WAKE_NUMBERS = 20;
 const CACHES_WORKFLOW = "caches.yml";
 const CACHE_USAGE_ROUTE = "GET /repos/{owner}/{repo}/actions/cache/usage";
 const CACHE_DISPATCH_BYTES = 7.5e9;
@@ -481,6 +484,70 @@ async function guardCacheUsage(github, repo, defaultBranch, core, dryRun) {
   }
 }
 
+function gateStateMatches(verdict, previous) {
+  if (!previous) return false;
+  if (verdict.state === "pending") return previous.status !== "COMPLETED";
+  const conclusion = previous.conclusion ? previous.conclusion.toLowerCase() : "";
+  return previous.status === "COMPLETED" && conclusion === verdict.state;
+}
+
+function pickLandWakeTarget(prs, byHead, unseenSiblings, rawVerdicts, rerunNumbers = new Set()) {
+  const seen = new Set();
+  const candidates = [];
+  for (const pr of prs) {
+    if (!pr || pr.justMerged || !pr.head || seen.has(pr.head)) continue;
+    seen.add(pr.head);
+    const group = byHead.get(pr.head) || [pr];
+    const extra = unseenSiblings.get(pr.head) || [];
+    const numbers = [...new Set([...group, ...extra].map((item) => item.number))].sort((a, b) => a - b).slice(0, MAX_WAKE_NUMBERS);
+    const verdict = rawVerdicts.get(pr.head);
+    if (!verdict) continue;
+    const headContexts = group.flatMap((sibling) => sibling.contexts || []);
+    const previous = gate.latestGateRun(headContexts);
+    const drifted = !gateStateMatches(verdict, previous);
+    const hasLand = group.some((sibling) => sibling.labels.includes(LAND));
+    const rerun = group.some((sibling) => rerunNumbers.has(sibling.number));
+    if (hasLand && drifted) candidates.push({ priority: 0, head: pr.head, numbers, reason: "drifted" });
+    else if (hasLand && (verdict.state === "pending" || rerun)) candidates.push({ priority: 1, head: pr.head, numbers, reason: rerun ? "rerun" : "pending" });
+    else if (drifted) candidates.push({ priority: 2, head: pr.head, numbers, reason: "drifted" });
+  }
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates[0] || null;
+}
+
+async function wakeLand(github, repo, defaultBranch, target, core, dryRun) {
+  if (!target) return null;
+  try {
+    const actionsApi = github && github.rest && github.rest.actions;
+    if (!actionsApi || typeof actionsApi.listWorkflowRuns !== "function" || typeof actionsApi.createWorkflowDispatch !== "function") {
+      core.warning("land wake: github.rest.actions is unavailable");
+      return null;
+    }
+    for (const status of ACTIVE_RUN_STATUSES) {
+      const { data } = await actionsApi.listWorkflowRuns({ owner: repo.owner, repo: repo.repo, workflow_id: LAND_WORKFLOW, status, per_page: 1 });
+      const active = ((data && data.workflow_runs) || [])[0];
+      if (active) {
+        core.info(`Land run ${active.id} (${active.status || status}) is already active: nothing to wake for ${target.head.slice(0, 9)}.`);
+        return null;
+      }
+    }
+    if (!dryRun) {
+      await actionsApi.createWorkflowDispatch({
+        owner: repo.owner,
+        repo: repo.repo,
+        workflow_id: LAND_WORKFLOW,
+        ref: defaultBranch,
+        inputs: { sha: target.head, numbers: target.numbers.join(",") },
+      });
+    }
+    core.info(`Land wake (${target.reason}) for ${target.numbers.map((number) => `#${number}`).join(",")} at ${target.head.slice(0, 9)}: ${dryRun ? "would dispatch" : "dispatched"} ${LAND_WORKFLOW} on ${defaultBranch}`);
+    return { action: dryRun ? "would-wake-land" : "wake-land", head: target.head, numbers: target.numbers, reason: target.reason };
+  } catch (error) {
+    core.warning(`land wake: ${error.message}`);
+    return null;
+  }
+}
+
 async function stillMergeable(github, repo, candidate, defaultBranch) {
   const { data } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: candidate.number });
   const labels = (data.labels || []).map((item) => item.name);
@@ -513,13 +580,16 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const byHead = new Map();
   for (const pr of prs) byHead.set(pr.head, [...(byHead.get(pr.head) || []), pr]);
   const { found: unseenSiblings, unread: unreadHeads } = await siblingsOutsideRead(github, repo, prs, byHead, visualCache, uiSurfaceCache);
+  const rawVerdicts = new Map();
   const verdicts = new Map(
     prs.map((pr) => {
       const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
       const unseen = (unseenSiblings.get(pr.head) || []).map((sibling) => [sibling.number, gate.evaluate({ ...pr, ...sibling })]);
       const hidden = unreadHeads.has(pr.head) ? [[pr.number, { state: "pending", reasons: [`${gate.HEAD_UNREAD}: GitHub hid a pull request that shares this head`] }]] : [];
       const headContexts = byHead.get(pr.head).flatMap((sibling) => sibling.contexts);
-      return [pr.number, gate.confirmedVerdict(gate.combineVerdicts([...known, ...unseen, ...hidden]), headContexts)];
+      const combined = gate.combineVerdicts([...known, ...unseen, ...hidden]);
+      rawVerdicts.set(pr.head, combined);
+      return [pr.number, gate.confirmedVerdict(combined, headContexts)];
     }),
   );
   const actions = [];
@@ -546,11 +616,15 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     }
   }
 
+  const rerunNumbers = new Set();
   const flaky = loadFlaky(now);
   if (flaky.expired.length) core.warning(`Expired flaky.json entries, no longer retried: ${flaky.expired.map((entry) => `#${entry.issue}`).join(", ")}`);
   if (flaky.active.length) {
     const rerun = await rerunFlakes(github, repo, failedRuns(prs, examined), flaky.active, examined, core, dryRun, failures);
-    for (const item of rerun) actions.push({ number: item.number, action: dryRun ? "would-rerun" : "rerun", runId: item.runId, issue: item.issue });
+    for (const item of rerun) {
+      rerunNumbers.add(item.number);
+      actions.push({ number: item.number, action: dryRun ? "would-rerun" : "rerun", runId: item.runId, issue: item.issue });
+    }
   }
 
   const candidates = jsonCandidates(prs, tried, mainSha, defaultBranch);
@@ -628,6 +702,9 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const cacheAction = await guardCacheUsage(github, repo, defaultBranch, core, dryRun);
   if (cacheAction) actions.push(cacheAction);
 
+  const wakeAction = await wakeLand(github, repo, defaultBranch, pickLandWakeTarget(prs, byHead, unseenSiblings, rawVerdicts, rerunNumbers), core, dryRun);
+  if (wakeAction) actions.push(wakeAction);
+
   const open = new Set(prs.map((pr) => String(pr.number)));
   const activeVisual = new Set(
     [...prs, ...[...unseenSiblings.values()].flat()]
@@ -663,10 +740,14 @@ module.exports = {
   QUIET_MS,
   MAX_FLAKY_DAYS,
   MAX_NEW_FLAGS,
+  LAND_WORKFLOW,
   CACHES_WORKFLOW,
   CACHE_USAGE_ROUTE,
   CACHE_DISPATCH_BYTES,
   guardCacheUsage,
+  gateStateMatches,
+  pickLandWakeTarget,
+  wakeLand,
   describe,
   parseTeam,
   stalledReasons,

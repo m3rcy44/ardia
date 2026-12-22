@@ -320,16 +320,16 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         .get(&id)
         .map(|p| p.name.clone())
         .unwrap_or_default();
-    let stays = c.profile_data_stays(&id);
+    let deleted = c.data_deleted_with(&id);
     let serving = Serving::new(c, connection, "profiles.delete");
     later(c, done, async move {
-        let stays = stays
+        let deleted = deleted
             .await
             .map_err(|_| failed(crate::ipc::LEFT_BEFORE_ANSWER))?;
         let (c, yes) = ask_for_caller(
             &serving,
             &window,
-            ardia_ui::settings::delete_profile_question(&name, stays),
+            ardia_ui::settings::delete_profile_question(&name, deleted),
             format!("Profile {id} wasn't deleted"),
         )
         .await?;

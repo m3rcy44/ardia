@@ -7,6 +7,10 @@ use crate::coordinator::{AppCoordinator, EngineSide};
 pub(crate) use crate::main_thread::mac::app_active;
 pub(crate) use crate::meadow::mac::cover_screen;
 pub(crate) use crate::recorder::start as report_record;
+pub(crate) use window_sight::of as window_sight;
+
+#[path = "../../window_sight/macos.rs"]
+mod window_sight;
 
 impl Drop for EngineSide {
     fn drop(&mut self) {

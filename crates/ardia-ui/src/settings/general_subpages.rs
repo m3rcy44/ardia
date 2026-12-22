@@ -26,7 +26,7 @@ use crate::settings::memo::{
     DESCRIBED_ROW_ESTIMATE, Listed, ROW_ESTIMATE, group_piece, grouped_list, wrapped,
 };
 use crate::settings::panes;
-use crate::settings::subpages::{COMMAND, TitleLine, header};
+use crate::settings::subpages::{COMMAND, Sheet, TitleLine, header};
 use crate::site::model::{
     BlockerList, ContentBlockerCommand, ContentBlockerView, HiddenElement, hidden_element_title,
     parse_hiding_filter,
@@ -1507,7 +1507,7 @@ pub fn run(
             }
         }
         "crash:resetSheet" => {
-            view.sub.sheet = Some(crate::settings::subpages::Sheet::ResetId { done: None });
+            view.sub.open_editor(Sheet::ResetId { done: None });
         }
         "crash:reset" => {
             let reply = view.host.settings_call(SettingsCall::ResetAnonymousId);

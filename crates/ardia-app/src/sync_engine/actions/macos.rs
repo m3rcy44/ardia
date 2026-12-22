@@ -10,7 +10,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use crate::sync_engine::actions::{
     ActionContext, CHOOSE_MESSAGE, CHOOSE_PROMPT, CONCEALED_TYPE, PANEL_WAIT,
 };
-use crate::sync_engine::{SyncEngine, owner_check, recovery_kit};
+use crate::sync_engine::{owner_check, recovery_kit};
 
 pub(crate) fn confirm_disclosure(_engine: &ActionContext, reason: &str) -> bool {
     owner_check::confirm(reason)
@@ -39,7 +39,7 @@ fn array(items: &[*const AnyObject]) -> Option<Retained<AnyObject>> {
 }
 
 fn panel_answer(
-    engine: &SyncEngine,
+    engine: &ActionContext,
     start: impl FnOnce(mpsc::SyncSender<Option<String>>) + Send + 'static,
 ) -> Option<String> {
     if owner_check::background() {
@@ -55,12 +55,12 @@ fn panel_answer(
     receiver.recv_timeout(PANEL_WAIT).ok().flatten()
 }
 
-pub fn choose_folder(engine: &SyncEngine, current: Option<String>) -> Option<String> {
+pub fn choose_folder(engine: &ActionContext, current: Option<String>) -> Option<String> {
     pick_folder(engine, current, CHOOSE_PROMPT, Some(CHOOSE_MESSAGE))
 }
 
 pub fn pick_folder(
-    engine: &SyncEngine,
+    engine: &ActionContext,
     current: Option<String>,
     prompt: &'static str,
     message: Option<&'static str>,
@@ -102,7 +102,7 @@ pub fn pick_folder(
 }
 
 pub fn save_panel(
-    engine: &SyncEngine,
+    engine: &ActionContext,
     name: &'static str,
     text: bool,
 ) -> Result<Option<PathBuf>, String> {
@@ -145,7 +145,7 @@ fn pasteboard() -> Option<Retained<AnyObject>> {
     unsafe { msg_send![class, generalPasteboard] }
 }
 
-pub fn copy_concealed(engine: &SyncEngine, text: &str) -> bool {
+pub fn copy_concealed(engine: &ActionContext, text: &str) -> bool {
     let text = text.to_owned();
     engine
         .host()
@@ -173,7 +173,7 @@ pub fn copy_concealed(engine: &SyncEngine, text: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn copy_file(engine: &SyncEngine, mut kit: recovery_kit::TempKit) -> bool {
+pub fn copy_file(engine: &ActionContext, mut kit: recovery_kit::TempKit) -> bool {
     engine
         .host()
         .on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |_| {
@@ -198,7 +198,7 @@ pub fn copy_file(engine: &SyncEngine, mut kit: recovery_kit::TempKit) -> bool {
         .unwrap_or(false)
 }
 
-pub fn share_file(engine: &SyncEngine, mut kit: recovery_kit::TempKit) -> bool {
+pub fn share_file(engine: &ActionContext, mut kit: recovery_kit::TempKit) -> bool {
     if owner_check::background() {
         log::info!("[sync] sharing the recovery kit in a hidden instance; not showing the picker");
         return false;

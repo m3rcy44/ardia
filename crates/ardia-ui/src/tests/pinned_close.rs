@@ -1,7 +1,9 @@
 use crate::host::UiHost;
+use ardia_state::TabId;
 use ardia_state::actions::Action;
 use ardia_state::model::TabPin;
-use gpui::TestAppContext;
+use ardia_state::windows::WindowKind;
+use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::support::Browser;
 
@@ -282,4 +284,119 @@ fn a_folded_pinned_section_keeps_the_last_used_tab_of_a_pinned_group_after_switc
     assert_eq!(pins.shown(cx), [true, true], "group open");
     pins.fold_group(cx, true);
     assert_eq!(pins.shown(cx), [false, true], "group folded");
+}
+
+fn top_apps_held_by_an_earlier_window(cx: &mut TestAppContext) -> (Browser, [TabId; 2]) {
+    cx.update(crate::bind_global_keybindings);
+    let host = crate::mock::MockUiHost::fresh();
+    let holder = host
+        .open_window(WindowKind::Main, Some("https://front.example/"))
+        .expect("the first window");
+    let store = host.store();
+    let front = store
+        .snapshot()
+        .active_tab(holder.as_str())
+        .map(|t| t.id.clone())
+        .expect("its tab");
+    let pages = ["https://mail.example/", "https://chat.example/"].map(|url| {
+        let tab = store
+            .dispatch(Action::NewTab {
+                window: holder.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some(url.to_owned()),
+                    ..ardia_state::NewTab::default()
+                },
+            })
+            .expect("a tab")
+            .tab
+            .expect("its id");
+        store
+            .dispatch(Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(TabPin::TILE),
+            })
+            .expect("pinned");
+        tab
+    });
+    store
+        .dispatch(Action::ActivateTab { tab: front })
+        .expect("the Top Apps go behind");
+    let here = host
+        .open_window(WindowKind::Main, Some("https://here.example/"))
+        .expect("a second window");
+    let browser = Browser::show(cx, host, here);
+    browser.redraw(cx);
+    for page in &pages {
+        let copy = copy_here(&browser, page);
+        assert!(browser.state().tabs[&copy].page.is_asleep());
+        assert!(!ardia_state::pin_share::is_page_unloaded(
+            &browser.state(),
+            &copy
+        ));
+        assert!(runs(&browser, page));
+    }
+    (browser, pages)
+}
+
+fn copy_here(browser: &Browser, page: &TabId) -> TabId {
+    browser
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.window_id == browser.window && t.pin_key() == page.as_str())
+        .map(|t| t.id.clone())
+        .expect("this window lists the Top App")
+}
+
+fn runs(browser: &Browser, page: &TabId) -> bool {
+    browser
+        .state()
+        .tabs
+        .values()
+        .any(|t| t.pin_key() == page.as_str() && t.page.has_page())
+}
+
+fn middle_click(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    browser.redraw(cx);
+    let tile = super::support::tab_selector("tile", tab);
+    let at = browser.drawn(cx, tile).center();
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_middle_click_on_a_top_app_closes_the_idle_page_an_earlier_window_holds(
+    cx: &mut TestAppContext,
+) {
+    let (browser, [mail, chat]) = top_apps_held_by_an_earlier_window(cx);
+    let copy = copy_here(&browser, &mail);
+    middle_click(&browser, cx, &copy);
+    assert!(!runs(&browser, &mail));
+    assert!(runs(&browser, &chat), "only the clicked Top App closes");
+}
+
+#[gpui::test]
+fn a_middle_click_on_a_top_app_leaves_the_page_an_earlier_window_shows(cx: &mut TestAppContext) {
+    let (browser, [mail, _]) = top_apps_held_by_an_earlier_window(cx);
+    browser.activate_tab(cx, &mail);
+    let copy = copy_here(&browser, &mail);
+    middle_click(&browser, cx, &copy);
+    assert!(runs(&browser, &mail));
+}
+
+#[gpui::test]
+fn close_tab_on_selected_top_apps_closes_the_idle_pages_an_earlier_window_holds(
+    cx: &mut TestAppContext,
+) {
+    let (browser, pages) = top_apps_held_by_an_earlier_window(cx);
+    let copies = pages.iter().map(|page| copy_here(&browser, page)).collect();
+    browser.select_tabs(cx, copies);
+    browser.run(cx, "closeTab");
+    for page in &pages {
+        assert!(!runs(&browser, page));
+    }
 }

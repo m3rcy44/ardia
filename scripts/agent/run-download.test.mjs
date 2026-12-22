@@ -105,7 +105,7 @@ function agentRun(...args) {
     cwd: repo,
     encoding: "utf8",
     timeout: 60_000,
-    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0" }),
+    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0" }),
   });
   const calls = existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n") : [];
   return { ...result, dispatch: calls.find((line) => line.includes("dispatches")) };

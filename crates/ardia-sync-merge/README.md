@@ -23,6 +23,18 @@ The test compares canonical records, origins, version vectors and remaining gaps
 
 The simulation keeps the logs available and stays within tombstone retention. It exercises shared merge code and the desktop group path resolver, excluding native UI adapters, real storage and network timing. See [compaction limits](../../packages/sync/sync.md#compaction) for late writes after collection.
 
+## Every order of clean-up
+
+```sh
+scripts/agent/run -- cargo test -p ardia-sync-merge --test prune_interleavings -- --nocapture
+```
+
+This test removes files. It runs the shipped `flush`, `pull` and `compact` through every order of a few steps on a folder in memory: write, read the whole folder or one more file from an old listing, write a snapshot, clean up with or without one, crash before or during the removals, and wait an hour. Each removal is its own step, so other devices can act in between. Four walks cover two keys, a deletion that passes its 45-day limit once every device has it, a key added again after its deletion, and three devices. Each allows two or three writes and two snapshots.
+
+In every state a new device reads only the files that are left and must hold the newest of all published writes. So must each device after it reads the whole folder. A file may only go when the files left still hold every write, and no device may go back to an older record. A failure prints the shortest order of steps that causes it.
+
+A snapshot can happen at any moment, so the thresholds in `compaction_due` aren't tested. A device away for longer than the deletion limit is out of scope (#12484), and so are failed uploads and size limits.
+
 Two standalone proofs use the production modules directly. They cover revocation during one pending owner check and two ASCII bytes following a fragment delimiter. Native tests cover prompt callbacks, vault read outcomes and bookmark imports.
 
 ```sh

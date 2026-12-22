@@ -79,9 +79,8 @@ fn hydration_repairs_membership_and_order_and_counts_each_loss() {
     assert_eq!(discarded, 8);
     assert_eq!(*state.window_order, [second, first.clone()]);
     assert_eq!(*state.profile_order, [profile]);
-    assert_eq!(state.windows[&first].tab_ids, tabs[..4]);
-    assert_eq!(state.windows[&first].active_tab(), Some(&tabs[0]));
-    assert!(!state.tabs.contains_key(&tabs[4]));
+    assert_eq!(state.windows[&first].tab_ids, tabs);
+    assert_eq!(state.windows[&first].active_tab(), Some(&tabs[4]));
     assert_eq!(state.groups["one"].tab_ids, tabs[..2]);
     assert_eq!(state.groups["two"].tab_ids, tabs[2..4]);
 }

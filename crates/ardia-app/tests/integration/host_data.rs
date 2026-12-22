@@ -1491,6 +1491,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         source: "chrome:passwords,cookies".into(),
         profile: profile.clone(),
     });
+    h.pump_until(|app| {
+        app.import_progress()
+            .is_some_and(|p| p.finished && p.stage("cookies").is_some())
+    });
     let skipped = h.app.import_progress().unwrap();
     assert!(skipped.finished && skipped.error.is_none());
     for stage in ["passwords", "cookies"] {

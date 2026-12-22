@@ -140,15 +140,15 @@ pub fn add_shared_folder(engine: &ActionContext, window: &ardia_state::WindowId)
     let window_id = window.clone();
     let made = engine
         .on_main(move |c| {
-            let s = store.snapshot();
-            let (next, group) = with_shared_group(
-                &s,
-                &window_id,
-                &name,
-                store.ids(),
-                ardia_state::store::now_ms(),
-            )?;
-            c.store.replace(next);
+            let group = store.edit(|s| {
+                with_shared_group(
+                    s,
+                    &window_id,
+                    &name,
+                    store.ids(),
+                    ardia_state::store::now_ms(),
+                )
+            })?;
             let key = c.store.snapshot().groups.get(&group)?.pin_key().to_owned();
             Some(key)
         })
@@ -402,9 +402,9 @@ impl AppCoordinator {
         let action = action.clone();
         let me = self.weak();
         let consent = ardia_telemetry::counts::consent_in_scope();
-        crate::sync_engine::ui_bridge::when_ready(self, move |engine| {
+        crate::sync_engine::ui_bridge::when_ready(self, move |_| {
             let Some(me) = me.upgrade() else { return };
-            if engine.is_none() || crate::sync_engine::ui_bridge::shared_folders(&me).is_none() {
+            if crate::sync_engine::ui_bridge::shared_folders(&me).is_none() {
                 log::info!("[shared-folders] sync didn't start, so the held removal is dropped");
                 return;
             }

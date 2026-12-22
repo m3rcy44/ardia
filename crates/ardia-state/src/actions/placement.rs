@@ -342,11 +342,7 @@ impl Tx<'_> {
                 }
             }
             Some(opener) => {
-                let gathered = self.s.groups.values().find(|g| {
-                    g.pinned_opener_id.as_ref() == Some(&opener.id)
-                        && g.profile_id == tab.profile_id
-                        && !g.tab_ids.is_empty()
-                });
+                let gathered = self.gathered_group(&opener.id, &w.id, &tab.profile_id);
                 match gathered.and_then(|g| {
                     g.tab_ids
                         .iter()
@@ -370,6 +366,20 @@ impl Tx<'_> {
             }
         };
         self.outside_split(w, index)
+    }
+
+    pub(super) fn gathered_group(
+        &self,
+        opener: &TabId,
+        window: &WindowId,
+        profile: &ProfileId,
+    ) -> Option<&TabGroup> {
+        self.s.groups.values().map(|g| &**g).find(|g| {
+            g.pinned_opener_id.as_ref() == Some(opener)
+                && g.window_id == *window
+                && g.profile_id == *profile
+                && !g.tab_ids.is_empty()
+        })
     }
 
     pub(super) fn arrival_index(&self, w: &BrowserWindow, profile: &ProfileId) -> usize {

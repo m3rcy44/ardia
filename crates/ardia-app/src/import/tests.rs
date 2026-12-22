@@ -1,6 +1,7 @@
 use super::*;
 
 mod arc_gone;
+mod linux_folders;
 
 #[cfg(unix)]
 mod unix;
@@ -66,6 +67,36 @@ fn saving_imported_folders_never_waits_for_a_write_in_progress() {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+#[test]
+fn an_import_cancelled_or_replaced_while_its_folders_are_looked_up_never_starts() {
+    let app = crate::import_run::cases::coordinator(|_| {});
+    let run = || app.import_progress().map(|progress| progress.run);
+    let planned = |dropped: &AtomicBool| {
+        start_if_still_asked(&app, dropped, "zen:bookmarks", Err("no profiles".into()));
+    };
+
+    let cancelled = app.ask_for_import();
+    app.abort_import();
+    planned(&cancelled);
+    assert_eq!(run(), None, "a cancelled import doesn't start");
+
+    let older = app.ask_for_import();
+    let newer = app.ask_for_import();
+    planned(&older);
+    assert_eq!(run(), None, "a newer request replaces an older one");
+    planned(&newer);
+    assert_eq!(run(), Some(1), "the newest request starts");
+
+    let late = app.ask_for_import();
+    let file = app.begin_import("Bookmarks", Vec::new());
+    planned(&late);
+    assert_eq!(
+        run(),
+        Some(file),
+        "a late one never replaces a running import"
+    );
 }
 
 #[test]

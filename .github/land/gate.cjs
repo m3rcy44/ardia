@@ -994,7 +994,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   else if (anchor.every((context) => context.status === "COMPLETED") && !anchor.some((context) => context.conclusion === "SUCCESS")) failures.push(`${ANCHOR_WORKFLOW} didn't run on this head`);
 
   const merged = latest.some((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === MERGE_CHECK.workflow && context.event === ANCHOR_EVENT && context.name === MERGE_CHECK.job && context.conclusion !== "SKIPPED");
-  if (names.has(LAND) && !merged) waits.push(`${MERGE_CHECK.workflow} hasn't tested this head (if it doesn't start, resolve any merge conflict first, then remove \`${LAND}\` and add it again)`);
+  if (names.has(LAND) && !merged) waits.push(`${MERGE_CHECK.workflow} hasn't tested this head (if it doesn't start, resolve any merge conflict and update the branch from \`main\` or push a new commit — re-adding \`${LAND}\` won't refresh an older test merge)`);
 
   if (!names.has(CODEX_WAIVED)) {
     const reviewed = codexReason(codex);

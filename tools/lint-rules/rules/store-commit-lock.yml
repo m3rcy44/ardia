@@ -20,6 +20,6 @@ rule:
           kind: function_item
           has:
             field: name
-            regex: ^(on_commit|commit_if|replace|replace_settled|replace_settled_if_current|replace_bookmarks_if_current|replace_history_if_current|save_and_close_by)$
+            regex: ^(on_commit|commit_if|edit|replace|replace_settled|replace_settled_if_current|replace_bookmarks_if_current|replace_history_if_current|save_and_close_by)$
     - not:
         matches: in-test-code

@@ -208,7 +208,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
   };
 }
 
-function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {}, contextPages = {}, filePages = {}, prFiles = {}, revisions = {}, cacheUsage = 0, cacheUsageError = null, dispatchError = null, labelMissing = false }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {}, contextPages = {}, filePages = {}, prFiles = {}, revisions = {}, cacheUsage = 0, cacheUsageError = null, dispatchError = null, labelMissing = false, landRuns = [], landRunsError = null }) {
   const queries = [];
   const refShas = { "pr-board": boardBranch ? "board1" : null, ...Object.fromEntries(Object.keys(landed).map((name) => [name, "tip"])), ...refs };
   const calls = [];
@@ -254,6 +254,13 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
       listJobsForWorkflowRun: async ({ run_id }) => ({ data: jobs[run_id] || [] }),
       downloadJobLogsForWorkflowRun: async ({ job_id }) => ({ data: logs[job_id] || "" }),
       reRunWorkflowFailedJobs: async (params) => (calls.push({ kind: "rerun", params }), { data: {} }),
+      listWorkflowRuns: async (params) => {
+        if (landRunsError) throw landRunsError;
+        calls.push({ kind: "listWorkflowRuns", params });
+        const matched = params.status ? landRuns.filter((run) => run.status === params.status) : landRuns;
+        const page = params.per_page ? matched.slice(0, params.per_page) : matched;
+        return { data: { total_count: matched.length, workflow_runs: page } };
+      },
       createWorkflowDispatch: async (params) => {
         if (dispatchError) throw dispatchError;
         calls.push({ kind: "dispatch", params });
@@ -934,7 +941,14 @@ test("the cache-usage guard uses the real REST route, falls back to getActionsCa
           fallbackCalls.push({ kind: "usage", params });
           return { data: { active_caches_size_in_bytes: 8.4e9, active_caches_count: 5 } };
         },
-        createWorkflowDispatch: async (params) => {
+        listWorkflowRuns: async (params) => {
+        if (landRunsError) throw landRunsError;
+        calls.push({ kind: "listWorkflowRuns", params });
+        const matched = params.status ? landRuns.filter((run) => run.status === params.status) : landRuns;
+        const page = params.per_page ? matched.slice(0, params.per_page) : matched;
+        return { data: { total_count: matched.length, workflow_runs: page } };
+      },
+      createWorkflowDispatch: async (params) => {
           fallbackCalls.push({ kind: "dispatch", params });
           return { status: 204 };
         },
@@ -953,4 +967,84 @@ test("the cache-usage guard uses the real REST route, falls back to getActionsCa
   const missingResult = await shepherd.guardCacheUsage({ rest: { actions: {} } }, context.repo, "main", recorder, false);
   assert.equal(missingResult, null);
   assert.match(warnings.join("\n"), /cache usage guard: github\.request is unavailable/);
+});
+
+test("the shepherd wakes Land when a PR verdict drifted or waits with no active Land run, and stays quiet otherwise", async () => {
+  const steady = fakeGithub({ pages: [[node({ number: 1 })]] });
+  const steadyBoard = await shepherd.run({ github: steady, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(steady.calls.filter((call) => call.kind === "listWorkflowRuns" || call.kind === "dispatch"), []);
+  assert.deepEqual(steadyBoard.actions, []);
+
+  const driftedPr = node({ number: 7, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, greptileNode, gateNode("COMPLETED", "FAILURE")] });
+  const drifted = fakeGithub({ pages: [[driftedPr]] });
+  const driftedBoard = await shepherd.run({ github: drifted, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(
+    drifted.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
+    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: driftedPr.headRefOid, numbers: "7" } }],
+  );
+  assert.deepEqual(driftedBoard.actions, [{ action: "wake-land", head: driftedPr.headRefOid, numbers: [7], reason: "drifted" }]);
+
+  const busy = fakeGithub({ pages: [[driftedPr]], landRuns: [...Array.from({ length: 6 }, (_, i) => ({ id: 800 + i, status: "completed" })), { id: 901, status: "in_progress" }] });
+  const busyBoard = await shepherd.run({ github: busy, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(busy.calls.filter((call) => call.kind === "dispatch"), []);
+  assert.deepEqual(busy.calls.filter((call) => call.kind === "listWorkflowRuns").map((call) => call.params.status), ["in_progress"]);
+  assert.deepEqual(busyBoard.actions, []);
+
+  const runningNode = { ...failedNode, status: "IN_PROGRESS", conclusion: null };
+  const waitingPr = node({ number: 8, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, runningNode, gateNode("IN_PROGRESS", null)] });
+  const waitingDry = fakeGithub({ pages: [[waitingPr]] });
+  const waitingDryBoard = await shepherd.run({ github: waitingDry, context, core, now: NOW, appToken: "", dryRun: true });
+  assert.deepEqual(waitingDry.calls.filter((call) => call.kind === "dispatch"), []);
+  assert.deepEqual(waitingDryBoard.actions, [{ action: "would-wake-land", head: waitingPr.headRefOid, numbers: [8], reason: "pending" }]);
+
+  const warnings = [];
+  const recorder = { info() {}, warning(message) { warnings.push(message); } };
+  const failed = fakeGithub({ pages: [[driftedPr]], landRunsError: new Error("actions 502") });
+  await shepherd.run({ github: failed, context, core: recorder, now: NOW, appToken: "" });
+  assert.match(warnings.join("\n"), /land wake: actions 502/);
+});
+
+test("the shepherd wakes Land for a fork PR whose approved checks finished after serve() exited, naming the PR number", async () => {
+  const forkPr = node({ number: 42, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, greptileNode, gateNode("IN_PROGRESS", null)] });
+  forkPr.isCrossRepository = true;
+  const github = fakeGithub({ pages: [[forkPr]] });
+  const board = await shepherd.run({ github, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(
+    github.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
+    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: forkPr.headRefOid, numbers: "42" } }],
+  );
+  assert.deepEqual(board.actions, [{ action: "wake-land", head: forkPr.headRefOid, numbers: [42], reason: "drifted" }]);
+});
+
+test("the shepherd wakes Land when a failed job is re-run (running or passed) or a Codex failure resolves while Land is idle", async () => {
+  const rerunPassed = { ...failedNode, databaseId: 40, checkSuite: { ...failedNode.checkSuite, databaseId: 40 }, conclusion: "SUCCESS" };
+  const passedPr = node({ number: 51, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, failedNode, rerunPassed, gateNode("COMPLETED", "FAILURE")] });
+  const passedGh = fakeGithub({ pages: [[passedPr]] });
+  const passedBoard = await shepherd.run({ github: passedGh, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(
+    passedGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
+    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: passedPr.headRefOid, numbers: "51" } }],
+  );
+  assert.deepEqual(passedBoard.actions, [{ action: "wake-land", head: passedPr.headRefOid, numbers: [51], reason: "drifted" }]);
+
+  const rerunRunning = { ...failedNode, databaseId: 41, checkSuite: { ...failedNode.checkSuite, databaseId: 41 }, status: "IN_PROGRESS", conclusion: null };
+  const runningPr = node({ number: 52, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, failedNode, rerunRunning, gateNode("COMPLETED", "FAILURE")] });
+  const runningGh = fakeGithub({ pages: [[runningPr]] });
+  await shepherd.run({ github: runningGh, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(
+    runningGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
+    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: runningPr.headRefOid, numbers: "52" } }],
+  );
+
+  const codexResolved = node({ number: 53, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, greptileNode, gateNode("COMPLETED", "FAILURE")] });
+  codexResolved.comments = {
+    totalCount: 1,
+    nodes: [{ author: { __typename: "Bot", login: "chatgpt-codex-connector" }, body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${codexResolved.headRefOid}","has_any_findings":true,"has_unresolved_findings":false,"status":"completed"}} -->` }],
+  };
+  const codexGh = fakeGithub({ pages: [[codexResolved]] });
+  await shepherd.run({ github: codexGh, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(
+    codexGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
+    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: codexResolved.headRefOid, numbers: "53" } }],
+  );
 });

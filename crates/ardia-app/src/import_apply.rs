@@ -419,18 +419,18 @@ impl AppCoordinator {
         entries.reverse();
         let added = entries.len();
         if added > 0 {
-            let mut next = (*self.store.snapshot()).clone();
-            let mut closed = (*next.closed).clone();
-            let mut cleaned = closed.cleaned_tabs.clone();
-            cleaned.extend(entries);
-            cleaned.sort_by_key(|c| c.closed_at);
-            let over = cleaned
-                .len()
-                .saturating_sub(ardia_state::closed::MAX_CLEANED);
-            cleaned.drain(..over);
-            closed.cleaned_tabs = cleaned;
-            next.closed = std::sync::Arc::new(closed);
-            self.store.replace(next);
+            self.store.edit(|state| {
+                let mut next = state.clone();
+                let closed = std::sync::Arc::make_mut(&mut next.closed);
+                let cleaned = &mut closed.cleaned_tabs;
+                cleaned.extend(entries.iter().cloned());
+                cleaned.sort_by_key(|c| c.closed_at);
+                let over = cleaned
+                    .len()
+                    .saturating_sub(ardia_state::closed::MAX_CLEANED);
+                cleaned.drain(..over);
+                Some((next, ()))
+            });
         }
         out.tabs = added;
         out.over_quota = seen.len().saturating_sub(added + out.already);

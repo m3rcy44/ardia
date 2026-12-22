@@ -1,0 +1,64 @@
+{
+  "startsTheApp": {
+    "crates/ardia-app/src/app_commands.rs": [
+      "copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted",
+      "devtools_tool_step_reaches_the_engine_and_resets_on_close",
+      "menu_copy_url_copies_the_clean_link_like_the_shortcut",
+      "menu_copy_url_copies_the_peek_over_the_tab_under_it",
+      "menu_copy_url_in_little_ardia_copies_the_clean_link_and_toasts",
+      "menu_new_tab_opens_the_custom_new_tab_page",
+      "menu_new_tab_opens_the_new_tab_bar_when_that_is_the_setting"
+    ],
+    "crates/ardia-app/src/automation_rules.rs": [
+      "a_launch_action_the_window_runs_is_taken_before_the_next_one",
+      "approved_launch_actions_run_once_the_first_window_is_up",
+      "launch_actions_wait_for_config_json_read_at_launch"
+    ],
+    "crates/ardia-app/src/handoff/pressed.rs": [
+      "a_press_in_the_page_folds_the_card_and_cancel_still_answers",
+      "pressing_cancel_on_the_card_answers_through_the_app",
+      "pressing_done_on_the_card_answers_through_the_app",
+      "take_over_folds_the_card_and_the_pill_still_answers_done",
+      "the_agents_own_input_never_folds_the_card"
+    ],
+    "crates/ardia-app/src/keep_on_top_tests.rs": [
+      "an_extension_popup_from_little_ardia_opens_as_its_dialog_in_front_of_it",
+      "little_ardia_opens_kept_on_top_and_keep_window_on_top_lets_other_windows_overlap_it",
+      "settings_rises_with_a_kept_on_top_little_ardia_and_settles_back_once_it_is_released"
+    ],
+    "crates/ardia-app/src/little_ardia_prompts_tests.rs": [
+      "an_app_link_clicked_in_little_ardia_asks_there_and_cancel_and_open_answer_it",
+      "an_ask_left_open_when_little_ardia_hands_its_tab_over_waits_in_the_browser_window",
+      "escape_from_the_page_keeps_little_ardia_open_while_its_ask_waits",
+      "the_pages_escape_closes_little_ardia_once_back_hides_its_ask_behind_a_new_tab",
+      "the_pages_escape_closes_little_ardia_without_waiting_on_a_busy_bridge"
+    ],
+    "crates/ardia-app/src/shell/menu/tests.rs": [
+      "sync_menu_defers_while_native_menu_tracks_and_flushes_after_end",
+      "sync_menu_skips_scroll_progress_ticks_and_updates_on_real_changes"
+    ],
+    "crates/ardia-app/src/test_fixtures.rs": [
+      "a_signal_from_an_app_thread_updates_the_window_on_its_own_thread",
+      "updates_from_an_app_thread_arrive_in_the_order_they_were_sent",
+      "updates_left_at_the_end_are_delivered_or_reported"
+    ],
+    "crates/ardia-app/src/webui_pages_tests.rs": [
+      "the_active_settings_window_pane_reaches_native_crash_context"
+    ],
+    "crates/ardia-app/src/window_present/mod.rs": [
+      "subsequent_inactive_windows_order_natively_while_launch_window_uses_engine"
+    ]
+  },
+  "waitsForRealThreads": {
+    "crates/ardia-app/src/plugins/v3/commands_tests.rs": [
+      "a_personal_manifest_3_plugin_gets_its_commands_from_the_bar_shortcuts_and_the_control_socket",
+      "commands_from_several_plugins_stay_apart_and_need_a_receiver"
+    ],
+    "crates/ardia-app/src/plugins/v3/tests.rs": [
+      "opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behind"
+    ],
+    "crates/ardia-app/src/plugins/v3/zen_tests.rs": [
+      "zen_tiling_shell_mounts_the_window_root_and_leaves_nothing_behind_when_disabled"
+    ]
+  }
+}

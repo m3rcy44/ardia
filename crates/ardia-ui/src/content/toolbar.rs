@@ -732,7 +732,10 @@ fn address(
         translate_offered: translate.available && translate.source.is_some(),
         translated: translate.available && translate.translated,
         zoomed: (tab.zoom - c.state.settings.page_zoom()).abs() > 0.001,
-        zoom_open: pane_popover_is(Popover::Zoom),
+        zoom_open: match &c.ui.zoom_pane {
+            Some(zoomed) => *zoomed == tab.id && popover_is(c, &Popover::Zoom),
+            None => pane_popover_is(Popover::Zoom),
+        },
         popups: crate::site::render::site_page_of(c, tab).popups.len(),
         installed_app: installed_app.clone().map(SharedString::from),
         insecure: insecure(tab),

@@ -50,6 +50,10 @@ Source: "{#RetiredList}"; DestName: "retired-shell.txt"; Flags: dontcopy
 #ifdef KeptList
 Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
 #endif
+Source: "{#Source}\Ardia.exe"; Flags: dontcopy
+Source: "{#Source}\ArdiaApp.dll"; Flags: dontcopy
+Source: "{#Source}\chrome_elf.dll"; Flags: dontcopy
+Source: "{#Source}\chrome.dll"; Flags: dontcopy
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#Icon}"; DestDir: "{app}"; DestName: "Ardia.ico"; Flags: ignoreversion
 #ifdef ShellManifest
@@ -106,49 +110,185 @@ Filename: "{app}\Ardia.exe"; Flags: nowait skipifnotsilent; Check: RelaunchAsked
 [Code]
 function CreateFile(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Cardinal;
   external 'CreateFileW@kernel32.dll stdcall';
+function CreateFileMapping(Handle, Security, Protect, SizeHigh, SizeLow, Name: Cardinal): Cardinal;
+  external 'CreateFileMappingW@kernel32.dll stdcall';
 function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function SetFileInformationByHandle(Handle: Cardinal; InformationClass: Integer; var DeleteOnClose: Byte; Size: Cardinal): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function CreateHardLink(NewName, ExistingName: String; Security: Cardinal): Boolean;
+  external 'CreateHardLinkW@kernel32.dll stdcall';
+function GetSystemMetrics(Index: Integer): Integer;
+  external 'GetSystemMetrics@user32.dll stdcall';
 
 function RelaunchAsked: Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;
 
-function InUse(Path: String): Boolean;
+function OpenedByNobody(Path: String): Boolean;
 var
   Handle: Cardinal;
 begin
-  Result := False;
-  if not FileExists(Path) then Exit;
   Handle := CreateFile(Path, $40000000, 0, 0, 3, $80, 0);
-  if Handle = $FFFFFFFF then
-    Result := True
-  else
-    CloseHandle(Handle);
+  Result := Handle <> $FFFFFFFF;
+  if Result then CloseHandle(Handle);
 end;
 
-function AppInUse: Boolean;
+function ReplaceableWhileOpen(Path: String): Boolean;
+var
+  Handle: Cardinal;
+  SecondName: String;
+  Mark: Byte;
 begin
-  Result := InUse(ExpandConstant('{app}\Ardia.exe')) or InUse(ExpandConstant('{app}\chrome.dll')) or InUse(ExpandConstant('{app}\ArdiaApp.dll'));
+  Result := False;
+  Handle := CreateFile(Path, $00010000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
+  CloseHandle(Handle);
+  SecondName := ExpandConstant('{tmp}\update-check-') + ExtractFileName(Path);
+  if not FileExists(SecondName) and not CreateHardLink(SecondName, Path, 0) then Exit;
+  Handle := CreateFile(SecondName, $00010000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
+  Mark := 1;
+  Result := SetFileInformationByHandle(Handle, 4, Mark, 1);
+  CloseHandle(Handle);
+end;
+
+function BlocksUpdate(Path: String): Boolean;
+begin
+  Result := FileExists(Path) and not OpenedByNobody(Path) and not ReplaceableWhileOpen(Path);
+end;
+
+function AppBlocksUpdate: Boolean;
+begin
+  Result := BlocksUpdate(ExpandConstant('{app}\Ardia.exe')) or BlocksUpdate(ExpandConstant('{app}\chrome.dll')) or BlocksUpdate(ExpandConstant('{app}\ArdiaApp.dll'));
+end;
+
+function FolderBlocksUpdate(Folder: String): Boolean;
+var
+  Found: TFindRec;
+  Extension: String;
+begin
+  Result := False;
+  if not FindFirst(Folder + '\*', Found) then Exit;
+  try
+    repeat
+      Extension := Lowercase(ExtractFileExt(Found.Name));
+      if (Found.Attributes and $400) <> 0 then
+        Continue
+      else if (Found.Attributes and $10) <> 0 then
+        Result := (Found.Name <> '.') and (Found.Name <> '..') and FolderBlocksUpdate(Folder + '\' + Found.Name)
+      else if (Extension = '.exe') or (Extension = '.dll') or (Extension = '.chm') then
+        Result := BlocksUpdate(Folder + '\' + Found.Name);
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpPreparing) or not RelaunchAsked then Exit;
+  if FolderBlocksUpdate(ExpandConstant('{app}')) then
+  begin
+    WizardForm.PreparingYesRadio.Checked := True;
+    Exit;
+  end;
+  Log('The programs using Ardia''s files allow replacing them, so none of them is closed');
+  WizardForm.PreparingNoRadio.Checked := True;
+end;
+
+function IsAppControlBlock(Code: Integer): Boolean;
+begin
+  case Code of
+    786, 1260, 4551, 4556, 4557, 4558, 4559, 4580, 4581, 4582: Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+function ImageBlock(Path: String): Integer;
+var
+  Handle, Section: Cardinal;
+begin
+  Result := 0;
+  Handle := CreateFile(Path, $A0000000, 1, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then
+    Result := DLLGetLastError
+  else
+  begin
+    Section := CreateFileMapping(Handle, 0, $1000020, 0, 0, 0);
+    if Section = 0 then
+      Result := DLLGetLastError
+    else
+      CloseHandle(Section);
+    CloseHandle(Handle);
+  end;
+  if not IsAppControlBlock(Result) then Result := 0;
+end;
+
+function NewFilesBlock: Integer;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := 0;
+  Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome_elf.dll', 'chrome.dll'];
+  try
+    for I := 0 to GetArrayLength(Names) - 1 do
+    begin
+      ExtractTemporaryFile(Names[I]);
+      Result := ImageBlock(ExpandConstant('{tmp}\') + Names[I]);
+      DeleteFile(ExpandConstant('{tmp}\') + Names[I]);
+      if Result <> 0 then
+      begin
+        Log('Windows blocks ' + Names[I] + ' (error ' + IntToStr(Result) + '), so nothing is installed');
+        Exit;
+      end;
+    end;
+    Log('No app-control block was found for the new files');
+  except
+    Log('The new files could not be checked before installing: ' + GetExceptionMessage);
+    Result := -1;
+  end;
+end;
+
+procedure ReopenAfterBlock(Block: Integer);
+var
+  Code: Integer;
+begin
+  if not SaveStringToFile(ExpandConstant('{srcexe}') + '.blocked', IntToStr(Block), False) then
+    Log('The reason for the block could not be noted for Ardia');
+  if GetSystemMetrics($2000) <> 0 then
+    Log('Windows is shutting down, so Ardia stays closed')
+  else if not Exec(ExpandConstant('{app}\Ardia.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('The installed Ardia did not reopen: ' + SysErrorMessage(Code));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Waited: Integer;
+  Waited, Block: Integer;
 begin
   Result := '';
-  if not RelaunchAsked then Exit;
   Waited := 0;
-  while AppInUse and (Waited < 30000) do
+  while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
   begin
     Sleep(250);
     Waited := Waited + 250;
   end;
-  if AppInUse then
+  if RelaunchAsked and AppBlocksUpdate then
   begin
-    Log('Ardia was still running after 30 s, so the update stops without changing it');
-    Result := 'Ardia is still running, so this update was not installed. Quit Ardia and update again.';
+    Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
+    Result := 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
+    Exit;
   end;
+  Block := NewFilesBlock;
+  if Block = 0 then Exit;
+  if Block < 0 then
+    Result := 'Setup could not check the new files, so nothing was installed or changed. Make sure this PC has free disk space, then run this installer again.'
+  else
+    Result := 'Windows would block this version of Ardia (Windows error ' + IntToStr(Block) + '), so nothing was installed or changed. Running this installer again will not help while the block is on. See ardia.dev/docs/windows-blocked';
+  if RelaunchAsked then ReopenAfterBlock(Block);
 end;
 
 const

@@ -592,7 +592,10 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   `clear` forgot isn't counted. `clear` forgets everything before the reply's `nextSeq`, and `cleared` says whether it took. `dropped` counts only up
   to the returned `nextSeq`, so paged reads never count a gap twice. Memory is fixed per tab: 150
   console warnings and errors, 50 other console messages, 100 failed and 150 other requests, each message cut to 1000
-  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. Only the tab's
+  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. A page's
+  process sends at most 5,000 warnings and errors, and 5,000 other messages, in one second. The rings take at most 10,000
+  of each from the whole tab, which only a page with frames in several processes can reach. The rest of that second is
+  left out, and one warning entry says how many. Only the tab's
   primary page is kept (not a prerender or the back-forward cache), and only frames Chrome's DevTools policy may
   inspect; a tab it may not inspect is `refused`, and a private tab keeps nothing. No headers, cookies or bodies are
   kept. Addresses lose their user name, password, query and fragment in the engine, and the app replaces tokens, keys,

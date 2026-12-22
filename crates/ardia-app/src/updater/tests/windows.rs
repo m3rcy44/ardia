@@ -68,9 +68,15 @@ fn an_installed_windows_build_sets_up_updates_and_lights_the_button_for_a_verifi
         pending_update(),
         Some(PendingUpdate::ready("0.2.51 Nightly 4"))
     );
-    platform::deliver(&backend, NIGHTLY, session, Session::UpToDate {
+    platform::deliver(
+        &backend,
+        NIGHTLY,
+        session,
+        Session::UpToDate {
             newer_than_latest: false,
-        }, false);
+        },
+        false,
+    );
     assert_eq!(pending_update(), None);
 
     platform::deliver(
@@ -167,8 +173,11 @@ fn a_failed_install_drops_only_its_own_build_and_keeps_a_newer_offer() {
 
 #[test]
 fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
+    use crate::windows_updates::tests::installed;
     let data = tempfile::tempdir().unwrap();
-    platform::attach_for_test(Some(data.path().to_path_buf()), None);
+    let attach =
+        |build| platform::attach_for_test(Some(data.path().to_path_buf()), Some(installed(build)));
+    attach(7300);
     remember_install_failure(7400);
     assert_eq!(
         platform::default_string(platform::INSTALL_FAILED_KEY).as_deref(),
@@ -188,20 +197,66 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
             break;
         }
     }
-    let shown = |app: &crate::coordinator::AppCoordinator| {
+    let latest = || {
         let state = app.store().snapshot();
         state
             .window_order
             .iter()
             .filter_map(|id| state.window(id.as_str()))
             .flat_map(|window| window.chrome.toasts.iter())
-            .filter(|toast| toast.message == crate::windows_updates::install_failure_notice())
-            .count()
+            .next_back()
+            .cloned()
+            .expect("a notice is shown")
     };
     platform::after_launch(&app);
-    assert_eq!(shown(&app), 1);
+    let failed = latest();
+    assert_eq!(
+        failed.message,
+        crate::windows_updates::install_failure_notice()
+    );
     assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
     platform::after_launch(&app);
-    assert_eq!(shown(&app), 1, "it is told once");
+    assert_eq!(latest().id, failed.id, "it is told once");
+
+    let updates = data.path().join("Updates");
+    std::fs::create_dir(&updates).unwrap();
+    let note = |build: u64| {
+        std::fs::write(
+            updates.join(format!("Ardia-Setup-{build}.exe.blocked")),
+            "4551",
+        )
+        .unwrap();
+    };
+    remember_install_failure(7400);
+    note(7399);
+    note(7400);
+    platform::after_launch(&app);
+    let told = latest();
+    assert_eq!(
+        told.message,
+        crate::windows_updates::blocked_notice(4551),
+        "the true reason replaces the general one"
+    );
+    assert!(told.expires_at.unwrap() - told.created_at >= 10_000);
+    assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
+    platform::after_launch(&app);
+    assert_eq!(latest().id, told.id, "no older note is left to tell later");
+
+    remember_install_failure(7500);
+    note(7400);
+    platform::after_launch(&app);
+    let failed = latest();
+    assert_eq!(
+        failed.message,
+        crate::windows_updates::install_failure_notice(),
+        "an older build's note doesn't explain it"
+    );
+
+    attach(7500);
+    remember_install_failure(7500);
+    note(7500);
+    platform::after_launch(&app);
+    assert_eq!(latest().id, failed.id, "an installed build didn't fail");
+    assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
     platform::attach_for_test(None, None);
 }

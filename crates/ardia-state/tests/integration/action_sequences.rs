@@ -1,4 +1,4 @@
-use crate::common::{World, check_invariants, reloaded};
+use crate::common::{World, check_invariants, lost_for_good, reloaded};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
 use ardia_state::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
 use ardia_state::model::{Orientation, PageKind, TabPin};
@@ -61,6 +61,9 @@ enum Op {
     Download(u8, u8, u8),
     ClearDownloads(Option<u8>),
     ForgetTabs(Vec<u8>),
+    CloseElsewhere(Vec<u8>, bool),
+    CleanUp(Vec<u8>),
+    CloseDuplicates(u8),
     TearOff(Vec<u8>),
     MoveGroupToProfile(u8, u8, bool),
     Tidy(u8),
@@ -269,6 +272,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n, n, 0u8..4).prop_map(|(id, w, st)| Op::Download(id, w, st)),
         1 => proptest::option::of(n).prop_map(Op::ClearDownloads),
         1 => proptest::collection::vec(n, 1..3).prop_map(Op::ForgetTabs),
+        1 => (proptest::collection::vec(n, 1..4), any::<bool>()).prop_map(|(ts, shared)| Op::CloseElsewhere(ts, shared)),
+        1 => proptest::collection::vec(n, 1..4).prop_map(Op::CleanUp),
+        1 => n.prop_map(Op::CloseDuplicates),
         1 => proptest::collection::vec(n, 1..3).prop_map(Op::TearOff),
         1 => (n, n, any::<bool>()).prop_map(|(g, p, bg)| Op::MoveGroupToProfile(g, p, bg)),
         1 => n.prop_map(Op::Tidy),
@@ -551,6 +557,18 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
         Op::ClearDownloads(w) => Action::ClearDownloads {
             window: w.as_ref().and_then(window),
         },
+        Op::CloseElsewhere(ts, shared) => {
+            let tabs = ts.iter().filter_map(tab).collect();
+            if *shared {
+                Action::CloseSyncedTabs { tabs }
+            } else {
+                Action::CloseTabsClosedElsewhere { tabs }
+            }
+        }
+        Op::CleanUp(ts) => Action::CleanUpTabs {
+            tabs: ts.iter().filter_map(tab).collect(),
+        },
+        Op::CloseDuplicates(w) => Action::CloseDuplicateTabs { window: window(w)? },
         Op::ForgetTabs(ts) => Action::ForgetTabs {
             tabs: ts.iter().filter_map(tab).collect(),
         },
@@ -616,6 +634,7 @@ proptest! {
             let Some(action) = action(&w.state, op) else { continue };
             let before = w.state.session_json();
             let shown = format!("{action:?}");
+            let asked = (w.state.clone(), action.clone());
             let held = step.is_multiple_of(2).then(|| {
                 let tabs: Vec<_> = w.state.tabs.iter().map(|(id, tab)| (id.clone(), (**tab).clone())).collect();
                 (w.state.clone(), tabs)
@@ -627,6 +646,9 @@ proptest! {
             match w.try_act(action) {
                 Ok(_) => {
                     check_invariants(&w.state);
+                    let (was, action) = &asked;
+                    let lost = lost_for_good(was, action, &w.state, w.now);
+                    prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                     if let Some(window) = restored_into
                         && !has_split_across_groups(&w.state, &window)
                         && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)

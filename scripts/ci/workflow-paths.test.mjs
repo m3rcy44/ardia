@@ -2111,6 +2111,12 @@ test("Linux verifies each recorded display independently and keeps both failure 
   assert.equal(strategy["fail-fast"], false);
   assert.deepEqual(strategy.matrix.include, [{ display: "X11", suffix: "" }, { display: "Wayland", suffix: "-wayland" }]);
   assert.equal(steps.find((step) => step.uses?.startsWith("actions/upload-artifact@")).with.name, "smoke-gpui-linux-${{ env.CPU }}${{ matrix.suffix }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}");
+  const appimageRestore = steps.find((step) => step.id === "appimage-cache");
+  assert.equal(appimageRestore.if, "matrix.display == 'Wayland'");
+  const appimageSave = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with?.path === "~/.cache/ardia-appimage");
+  assert.match(appimageSave.if, /matrix\.display == 'Wayland'/);
+  const pkgStep = steps.find((step) => step.id === "ci-package");
+  assert.match(pkgStep.run, /if \[ "\$\{\{ matrix\.display \}\}" = Wayland \]; then\s+args\+=\(--appimage /);
   const smoke = steps.find((step) => step.id === "smoke");
   assert.equal(smoke.env.SMOKE_DISPLAY, "${{ matrix.display }}");
   for (const { display } of strategy.matrix.include) {
@@ -2126,20 +2132,12 @@ test("Linux verifies each recorded display independently and keeps both failure 
         if [[ "$*" == *reauth-check* ]]; then
           touch "$RUNNER_TEMP/reauth-started"
           if [[ "$*" == *AppImage* ]]; then
-            touch "$RUNNER_TEMP/reauth-appimage-started"
-            test -f "$RUNNER_TEMP/reauth-tar-done" || return 46
             return 44
           fi
-          deadline=$((SECONDS + 1))
-          until [[ -f "$RUNNER_TEMP/reauth-appimage-started" || $SECONDS -ge $deadline ]]; do sleep 0.01; done
-          test ! -f "$RUNNER_TEMP/reauth-appimage-started" || return 47
-          touch "$RUNNER_TEMP/reauth-tar-done"
           return 43
         fi
-        if [[ "$SMOKE_DISPLAY" == X11 ]]; then
-          until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-          test -f "$RUNNER_TEMP/reauth-started" || return 45
-        fi
+        until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
+        test -f "$RUNNER_TEMP/reauth-started" || return 45
         echo "$HOME $XDG_RUNTIME_DIR $*"
         if [[ "$*" == *--wayland* ]]; then return 42; fi
         return 41
@@ -2156,8 +2154,30 @@ test("Linux verifies each recorded display independently and keeps both failure 
     assert.match(result.stdout, /--require-ubo .*--record/);
     const rows = [...readFileSync(summary, "utf8").matchAll(/\| ([\w-]+) \| \d+ \| (\d+) \|/g)];
     assert.deepEqual(rows.map((row) => row.slice(1)), display === "X11"
-      ? [[kind, "41"], ["reauth-tar", "43"], ["reauth-appimage", "44"]] : [[kind, "42"]]);
+      ? [["x11", "41"], ["reauth-tar", "43"]] : [["wayland", "42"], ["reauth-appimage", "44"]]);
   }
+  const skippedDir = mkdtempSync(join(tmpdir(), "linux-smoke-wayland-skip-"));
+  t.after(() => rmSync(skippedDir, { recursive: true, force: true }));
+  const skippedSummary = join(skippedDir, "summary");
+  mkdirSync(join(skippedDir, "linux"));
+  for (const ext of ["tar.xz", "AppImage"]) writeFileSync(join(skippedDir, "linux", "Ardia-test-linux-x64." + ext), "");
+  const skipMock = `
+    sudo() { [[ $1 == chpasswd ]] && cat >/dev/null; }
+    openssl() { echo fixture; }
+    timeout() {
+      if [[ "$*" == *reauth-check* ]] && [[ "$*" == *AppImage* ]]; then return 44; fi
+      return 99
+    }
+  `;
+  const skipped = spawnSync("bash", ["-c", skipMock + smoke.run], {
+    encoding: "utf8", timeout: 10000,
+    env: { ...process.env, RUNNER_TEMP: skippedDir, GITHUB_STEP_SUMMARY: skippedSummary, VERSION: "test", CPU: "x64",
+      SMOKE_DISPLAY: "Wayland", HAS_LOADER: "true", HAS_WAYLAND: "false", HAS_WAYLAND_LIB: "false", HAS_WAYLAND_SWITCH: "false", ENGINE_EXACT: "true", DRM_CHECK: "false" },
+  });
+  assert.equal(skipped.status, 1, skipped.stdout + skipped.stderr);
+  assert.ok(existsSync(join(skippedDir, "smoke-logs", "wayland.skipped")));
+  const skippedRows = [...readFileSync(skippedSummary, "utf8").matchAll(/\| ([\w-]+) \| \d+ \| (\d+) \|/g)];
+  assert.deepEqual(skippedRows.map((row) => row.slice(1)), [["reauth-appimage", "44"]]);
 });
 
 test("the Linux reauth check allows a dropped question only with an engine that lacks the #13236 fix", (t) => {
@@ -2269,7 +2289,7 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
   const { jobs } = YAML.parse(workflow("release.yml"));
   const checkout = (id) => jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const selected = sparseSelection(t, checkout);
-  const shared = ["scripts/lib/releases.sh", "scripts/lib/launchservices.sh", "scripts/lib/instance.mjs", "scripts/lib/launchEnv.mjs", "scripts/lib/pid.mjs"];
+  const shared = ["scripts/lib/releases.sh", "scripts/lib/launchservices.sh", "scripts/lib/control-start.mjs", "scripts/lib/instance.mjs", "scripts/lib/launchEnv.mjs", "scripts/lib/pid.mjs"];
   const launch = [...shared, "version.env", "scripts/release.sh", "scripts/lib/paths.sh", "scripts/release/lib.sh", "scripts/release/engine-checks.sh",
     "scripts/release/launch-check.sh", "scripts/release/artifact-entry-fetch.mjs", "scripts/release/gpui-premain-dylibs.mjs", "scripts/verify-packaged-features.mjs", relative(REPO, CHECK_CLIENT_SOURCE).replaceAll("\\", "/")];
   const smoke = [...shared, ".claude/skills", ".github/release/signing.sh", "scripts/ci/ensure-timeout.sh", "scripts/release/keychains.sh",
@@ -3920,6 +3940,47 @@ test("Windows main push narrows arm64 builds to ARM64-impacting paths", async ()
   assert.equal((await run([".github/workflows/windows.yml"], { full: true, build: true })).arm64_build, "true");
   assert.equal((await run(["engine/chromium/src/chrome/browser/ardia/ac_downloads.cc"], { full: true, build: true })).arm64_build, "true");
   assert.equal((await run(["crates/ardia-engine/src/lib.rs"], { full: false, build: true })).arm64_build, "false");
+});
+
+test("main-thread waits are recorded on pushes to main and when the recorder changes, not on every pull request", async () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const depth = jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  const step = jobs["gpui-verify"].steps.find((one) => one.name?.startsWith("Main-thread waits ("));
+  assert.match(step.if, /needs\.identity\.outputs\.main_thread_waits == 'true'/);
+  assert.equal(jobs.identity.outputs.main_thread_waits, "${{ steps.depth.outputs.main_thread_waits }}");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const decide = async (eventName, changed, { labels = [], draft = false, broken = false } = {}) => {
+    const outputs = {};
+    const execFileSync = (command, args) => {
+      if (args[0] === "cat-file") return "";
+      if (args[0] === "rev-parse") return "head\n";
+      if (command === "python3") return JSON.stringify({ full: false, build: false, arm64: false });
+      if (args[0] === "diff" && !broken) return `${changed.join("\n")}\n`;
+      throw new Error(`unexpected ${command} ${args.join(" ")}`);
+    };
+    const pull_request = { draft, labels: labels.map((name) => ({ name })), head: { sha: "head" } };
+    await new AsyncFunction("require", "context", "core", "process", "github", depth)(
+      () => ({ execFileSync }),
+      { eventName, payload: { pull_request, forced: false } },
+      { setOutput: (key, value) => { outputs[key] = value; }, info: () => {}, warning: () => {} },
+      { env: { BEFORE: "1".repeat(40) } },
+      {},
+    );
+    return [outputs.main_thread_waits, outputs.package_build];
+  };
+  const app = ["crates/ardia-app/src/a.rs"];
+  assert.deepEqual(await decide("pull_request", app), ["false", "false"]);
+  assert.deepEqual(await decide("pull_request", app, { labels: ["full-ci"] }), ["false", "true"]);
+  assert.deepEqual(await decide("push", app), ["true", "false"]);
+  assert.deepEqual(await decide("workflow_call", app), ["false", "true"]);
+  for (const path of ["scripts/tripwire/linux.c", "scripts/ci/tripwire.mjs", "scripts/lib/tripwire-list.mjs", "scripts/linux/main-thread-waits.sh", "scripts/linux/launch-and-quit.mjs"]) {
+    assert.deepEqual(await decide("pull_request", [...app, path]), ["true", "true"], path);
+    assert.deepEqual(await decide("push", [path]), ["true", "true"], path);
+    assert.deepEqual(await decide("pull_request", [path], { labels: ["full-ci"] }), ["true", "true"], path);
+    assert.deepEqual(await decide("pull_request", [path], { draft: true }), ["false", "false"], path);
+  }
+  for (const path of ["scripts/tripwire/README.md", "scripts/ci/tripwire.test.mjs", "scripts/linux/smoke-gpui.mjs"]) assert.deepEqual(await decide("pull_request", [path]), ["false", "false"], path);
+  assert.deepEqual(await decide("pull_request", app, { broken: true }), ["true", "true"]);
 });
 
 test("gpui.yml cancels superseded pull requests, finishes in-flight main pushes, and isolates every release tag run", () => {
@@ -5668,7 +5729,13 @@ test("Verus and Kani use parallel checkouts and Verus caches tools with blobless
   assert.ok(probe >= 0 && setup === probe + 1);
   assert.equal(steps[setup].if, "steps.node.outputs.ready != 'true'");
   assert.equal(steps[setup].with["package-manager-cache"], false);
-  for (const id of ["pdd-cache", "rustup-cache", "cargo-cache"]) {
+  assert.equal(verus.env.CARGO_INCREMENTAL, undefined);
+  const pruneTargetIdx = steps.findIndex((s) => s.name === "Prune incremental Verus target state");
+  const saveTargetIdx = steps.findIndex((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.path === "~/.pdd-kit/verus/targets");
+  assert.ok(pruneTargetIdx >= 0 && saveTargetIdx === pruneTargetIdx + 1);
+  assert.match(steps[pruneTargetIdx].run, /-name incremental -prune -exec rm -rf/);
+  assert.match(steps[pruneTargetIdx].if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  for (const id of ["pdd-cache", "rustup-cache", "cargo-cache", "verus-target-cache"]) {
     const restore = steps.find((s) => s.id === id);
     assert.ok(restore?.uses?.startsWith("actions/cache/restore@"), `verus restores ${id}`);
     const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key === restore.with.key);
@@ -5685,4 +5752,40 @@ test("Verus and Kani use parallel checkouts and Verus caches tools with blobless
   const verify = steps.find((s) => s.name === "Verify every Verus crate and require a justified trust account");
   assert.match(verify.run, /manifests="\$\(git grep --cached -l '\^\\\[package\\\.metadata\\\.verus\\\]'/);
   assert.match(verify.run, /\[ ! -f "\$manifest" \]/);
+});
+
+test("a job that checks out only listed files gets every module its scripts import", () => {
+  const importsOf = (path) => [...repoFile(path).matchAll(/^(?:import|export) (?:[^;"'`]*? from )?"(\.{1,2}\/[^"]+)"/gm)].map((match) => posix.join(posix.dirname(path), match[1]));
+  const missing = new Set();
+  let checked = 0;
+  for (const name of readdirSync(join(REPO, ".github/workflows")).filter((file) => file.endsWith(".yml"))) {
+    for (const [job, { steps = [] }] of Object.entries(YAML.parse(workflow(name), { merge: true }).jobs ?? {})) {
+      const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      const lists = checkouts.map((step) => step.with?.["sparse-checkout"]).filter(Boolean);
+      if (!lists.length || lists.length < checkouts.length || checkouts.some((step) => step.with["sparse-checkout-cone-mode"] !== false)) continue;
+      const entries = lists.join("\n").split("\n").map((line) => line.trim().replace(/^\//, "")).filter(Boolean);
+      const has = (path) => entries.some((entry) => globToRegExp(entry.endsWith("/") ? `${entry}**` : entry).test(path));
+      const run = steps.map((step) => step.run ?? "").join("\n");
+      const started = [...run.matchAll(/\bnode (?:--test )?(scripts\/[\w./-]+\.mjs)/g)].map((match) => match[1]);
+      const scripts = new Set([...entries.filter((entry) => /^[\w./-]+(?<!\.test)\.mjs$/.test(entry)), ...started].filter((path) => has(path) && existsSync(join(REPO, path))));
+      const seen = new Set();
+      const follow = (path) => {
+        if (seen.has(path) || !statSync(join(REPO, path), { throwIfNoEntry: false })?.isFile()) return;
+        seen.add(path);
+        for (const next of importsOf(path)) {
+          if (!has(next)) missing.add(`${name} ${job}: ${path} imports ${next}`);
+          follow(next);
+        }
+      };
+      for (const path of scripts) follow(path);
+      checked += scripts.size;
+    }
+  }
+  assert.ok(checked > 10, `only ${checked} scripts were followed`);
+  assert.deepEqual([...missing].sort(), []);
+});
+
+test("a change to any workflow runs the GPUI planner tests", () => {
+  const result = spawnSync("python3", ["-IB", join(REPO, "scripts/ci/gpui-plan.test.py")], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
 });

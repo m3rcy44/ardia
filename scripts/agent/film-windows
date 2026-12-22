@@ -29,10 +29,14 @@ A scenario is a text file with one step per line:
   key CHORD            press keys, such as ctrl+l, escape or f11
   type TEXT            type into whatever has the keyboard
   click X,Y [BUTTON]   click a point of the 1024x768 screen with the left, right or middle button
+  press X,Y [BUTTON]   press and hold a button there; move X,Y drags it and release [BUTTON] lets it go
+  wheel X,Y up|down [N] turn the wheel N notches there (default 1)
+  keydown CHORD        hold keys, such as shift for a click; keyup CHORD lets them go
   control METHOD JSON  ask the control socket and show its answer
   note TEXT            show a line of text; state TEXT also says whether Ardia is still running
   wait SECONDS         hold still
   shot NAME            save a screenshot beside the video
+X,Y counts from the screen's corner; page:X,Y counts from the web page's and window:X,Y from Ardia's window's.
 
 --dry-run checks the scenario and names the two builds without starting anything."""
 
@@ -40,9 +44,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 REPO = "ardia-browser/ardia"
 BINS = "windows-x64-bins"
 JSON = r"\S+ +(?P<json>\S.*)"
+POINT = r"((page|window):)?\d+,\d+"
+BUTTON = r"(left|right|middle)"
+KEYS = r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*"
 VALUES = {
-    "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*", "type": r".+",
-    "click": r"\d+,\d+( +(left|right|middle))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+    "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": KEYS, "keydown": KEYS, "keyup": KEYS, "type": r".+",
+    "click": f"{POINT}( +{BUTTON})?", "press": f"{POINT}( +{BUTTON})?", "move": POINT, "release": f"{BUTTON}?",
+    "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
 WORKFLOW = ".github/workflows/film-windows.yml"

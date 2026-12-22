@@ -20,6 +20,7 @@
     "safari_access": "desktop-only:safari-exists-only-on-macos",
     "set_meadow_alpha": "tracked:#5077",
     "settings_pane_shown": "tracked:#5077",
-    "will_exit_page_full_screen": "tracked:#5077"
+    "will_exit_page_full_screen": "tracked:#5077",
+    "window_sight": "desktop-only:macos-full-screen-spaces"
   }
 }

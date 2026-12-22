@@ -25,7 +25,19 @@ fn enabled(bench: &Bench, name: &str) -> bool {
 }
 
 fn forget_marker(bench: &Bench) {
+    lose_marker(bench);
+    lose_marker_backup(bench);
+}
+
+fn lose_marker(bench: &Bench) {
     std::fs::remove_file(marker_path(&bench.data)).unwrap();
+}
+
+fn lose_marker_backup(bench: &Bench) {
+    let backup = ardia_fs::durable::backup_path(&marker_path(&bench.data)).unwrap();
+    if let Err(error) = std::fs::remove_file(backup) {
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
 }
 
 fn installed_turned_off(bench: &Bench) {
@@ -325,4 +337,78 @@ fn the_one_time_step_keeps_a_migration_that_needs_review_off() {
     ));
     assert!(read_marker(&bench.data).command_line_turned_on_once);
     bench.manager.shutdown();
+}
+
+#[test]
+fn a_persons_off_survives_a_lost_or_damaged_upgrade_record() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for recorded_by_an_earlier_build in [false, true] {
+        for damage in [
+            None,
+            Some(""),
+            Some("{\"pluginsCurrentFor\":"),
+            Some("null"),
+        ] {
+            let case = format!("earlier build: {recorded_by_an_earlier_build}, left: {damage:?}");
+            let mut bench = bench();
+            forget_marker(&bench);
+            let app = migration_app(&mut bench);
+            installed_turned_off(&bench);
+            app.set_control_by_user(false);
+            bench.manager.start();
+            assert!(enabled(&bench, "cli"), "turned on once, {case}");
+            bench
+                .manager
+                .set_grant("cli", AccessToggle::Enabled, false)
+                .unwrap();
+            app.set_control_by_user(false);
+            save(app);
+            if recorded_by_an_earlier_build {
+                lose_marker_backup(&bench);
+                let app = migration_app(&mut bench);
+                bench.manager.start();
+                save(app);
+            }
+            lose_marker(&bench);
+            if let Some(text) = damage {
+                std::fs::write(marker_path(&bench.data), text).unwrap();
+            }
+            for launch in 1..=2 {
+                let app = migration_app(&mut bench);
+                bench.manager.start();
+                assert!(
+                    !enabled(&bench, "cli"),
+                    "the plugin's Off was undone on launch {launch}, {case}"
+                );
+                assert!(
+                    !app.program_control_on(),
+                    "control's Off was undone on launch {launch}, {case}"
+                );
+                save(app);
+            }
+        }
+    }
+}
+
+#[test]
+fn command_line_stays_off_until_turning_it_on_can_be_recorded() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let mut bench = bench();
+    forget_marker(&bench);
+    let app = migration_app(&mut bench);
+    installed_turned_off(&bench);
+    app.set_control_by_user(false);
+    {
+        let _refused = ardia_fs::durable::refuse_writes_to(&marker_path(&bench.data));
+        bench.manager.start();
+    }
+    assert!(!enabled(&bench, "cli"), "a turn-on nobody recorded repeats");
+    assert!(!app.program_control_on());
+    save(app);
+    let app = migration_app(&mut bench);
+    bench.manager.start();
+    assert!(enabled(&bench, "cli"), "the next launch does the step");
+    assert!(app.program_control_on());
+    assert!(read_marker(&bench.data).command_line_turned_on_once);
+    app.retire_plugins_v3();
 }

@@ -82,6 +82,7 @@ mod tests {
     fn subsequent_inactive_windows_order_natively_while_launch_window_uses_engine(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, Ordering};
 

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use ardia_ui::sync_api::{PhraseProblem, SyncAction, SyncAnswer};
 
+use super::host::SyncHost;
 use super::{SyncEngine, owner_check, recovery_kit};
 
 pub const PANEL_WAIT: Duration = Duration::from_secs(3600);
@@ -18,9 +19,12 @@ fn image(png: Option<Vec<u8>>) -> SyncAnswer {
     )
 }
 
-fn disclose<T>(engine: &ActionContext, reveal: impl FnOnce(Vec<String>) -> Option<T>) -> Option<T> {
-    let words = engine.recovery_words()?;
-    if !platform::confirm_disclosure(engine, owner_check::REASON) {
+fn disclose<T>(
+    context: &ActionContext,
+    reveal: impl FnOnce(Vec<String>) -> Option<T>,
+) -> Option<T> {
+    let words = context.engine.recovery_words()?;
+    if !platform::confirm_disclosure(context, owner_check::REASON) {
         return None;
     }
     reveal(words)
@@ -39,19 +43,27 @@ fn kit_device() -> String {
     }
 }
 
-pub struct ActionContext {
-    pub engine: Arc<SyncEngine>,
-    pub app: std::sync::Weak<crate::coordinator::AppCoordinator>,
-}
+type App = std::sync::Weak<crate::coordinator::AppCoordinator>;
 
-impl std::ops::Deref for ActionContext {
-    type Target = SyncEngine;
-    fn deref(&self) -> &SyncEngine {
-        &self.engine
-    }
+pub struct ActionContext {
+    engine: Arc<SyncEngine>,
+    host: SyncHost,
+    pub app: App,
 }
 
 impl ActionContext {
+    pub fn new(engine: Arc<SyncEngine>, app: App) -> Self {
+        ActionContext {
+            host: engine.host().clone(),
+            engine,
+            app,
+        }
+    }
+
+    pub fn host(&self) -> &SyncHost {
+        &self.host
+    }
+
     pub fn on_main<T: Send + 'static>(
         &self,
         job: impl FnOnce(&crate::coordinator::AppCoordinator) -> T + Send + 'static,
@@ -65,7 +77,8 @@ impl ActionContext {
     }
 }
 
-pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
+pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
+    let engine = &context.engine;
     match action {
         SyncAction::TurnOn { folder } => match engine.turn_on(&folder) {
             Ok(()) => SyncAnswer::Done,
@@ -82,7 +95,7 @@ pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
         SyncAction::RecreateFolder => SyncAnswer::Recreated(engine.recreate_folder()),
         SyncAction::ChooseFolder => {
             let current = engine.published().folder;
-            let picked = platform::choose_folder(engine, current);
+            let picked = platform::choose_folder(context, current);
             if let Some(path) = picked.as_ref() {
                 engine.set_folder(path);
             }
@@ -106,9 +119,9 @@ pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
             SyncAnswer::Flag(engine.remove_remote_profile(&sync_id))
         }
         SyncAction::RemoveDevice(id) => SyncAnswer::Flag(engine.remove_device(&id)),
-        SyncAction::RecoveryWords => SyncAnswer::Words(disclose(engine, Some)),
+        SyncAction::RecoveryWords => SyncAnswer::Words(disclose(context, Some)),
         SyncAction::RecoveryQrCode => {
-            let code = disclose(engine, |words| {
+            let code = disclose(context, |words| {
                 recovery_kit::qr_png(&words, recovery_kit::QR_SCALE)
             });
             ardia_telemetry::counts::count(if code.is_some() {
@@ -141,12 +154,12 @@ pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
             } else {
                 recovery_kit::PDF_NAME
             };
-            let target = match platform::save_panel(engine, name, text) {
+            let target = match platform::save_panel(context, name, text) {
                 Ok(Some(path)) => path,
                 Ok(None) => return SyncAnswer::Path(None),
                 Err(problem) => return SyncAnswer::Failed(problem),
             };
-            let outcome = disclose(engine, |words| {
+            let outcome = disclose(context, |words| {
                 let bytes = if text {
                     recovery_kit::text(&words, &kit_date(), &kit_device()).into_bytes()
                 } else {
@@ -168,30 +181,30 @@ pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
             }
         }
         SyncAction::CopyRecoveryKit => SyncAnswer::Flag(
-            disclose(engine, |words| {
+            disclose(context, |words| {
                 let pdf = recovery_kit::pdf(&words, &kit_date(), &kit_device());
                 if pdf.is_empty() {
                     return None;
                 }
                 let kit = recovery_kit::TempKit::new(recovery_kit::write_temporary_kit(&pdf).ok()?);
-                platform::copy_file(engine, kit).then_some(())
+                platform::copy_file(context, kit).then_some(())
             })
             .is_some(),
         ),
         SyncAction::ShareRecoveryKit => SyncAnswer::Flag(
-            disclose(engine, |words| {
+            disclose(context, |words| {
                 let pdf = recovery_kit::pdf(&words, &kit_date(), &kit_device());
                 if pdf.is_empty() {
                     return None;
                 }
                 let kit = recovery_kit::TempKit::new(recovery_kit::write_temporary_kit(&pdf).ok()?);
-                platform::share_file(engine, kit).then_some(())
+                platform::share_file(context, kit).then_some(())
             })
             .is_some(),
         ),
         SyncAction::CopyRecoveryPhrase => SyncAnswer::Flag(
-            disclose(engine, |words| {
-                platform::copy_concealed(engine, &zeroize::Zeroizing::new(words.join(" ")))
+            disclose(context, |words| {
+                platform::copy_concealed(context, &zeroize::Zeroizing::new(words.join(" ")))
                     .then_some(())
             })
             .is_some(),
@@ -211,16 +224,16 @@ pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
         }
         SyncAction::SendTab { tab, device } => SyncAnswer::Flag(engine.send_tab(&tab, &device)),
         SyncAction::AddSharedFolder { window } => {
-            crate::shared_folders::add_shared_folder(engine, &window)
+            crate::shared_folders::add_shared_folder(context, &window)
         }
         SyncAction::ShareFolder { window, group } => {
-            crate::shared_folders::share_folder(engine, &window, &group)
+            crate::shared_folders::share_folder(context, &window, &group)
         }
         SyncAction::RevealSharedFolder { group } => {
-            crate::shared_folders::reveal_group_folder(engine, &group)
+            crate::shared_folders::reveal_group_folder(context, &group)
         }
         SyncAction::StopSyncingFolder { group } => {
-            crate::shared_folders::stop_syncing_group(engine, &group)
+            crate::shared_folders::stop_syncing_group(context, &group)
         }
         SyncAction::OpenRemoteTab {
             window,
@@ -252,19 +265,17 @@ mod tests {
             ardia_state::BrowserState::default(),
             ardia_state::IdGen::new(1),
         ));
-        ActionContext {
-            app: std::sync::Weak::new(),
-            engine: SyncEngine::with_parts(
-                dir,
-                true,
-                store,
-                None,
-                Box::new(crate::sync_engine::keys::FileKeyStore::new(dir)),
-                Arc::new(crate::sync_engine::vault::PlainFolders),
-                "Studio".into(),
-                Default::default(),
-            ),
-        }
+        let engine = SyncEngine::with_parts(
+            dir,
+            true,
+            store,
+            None,
+            Box::new(crate::sync_engine::keys::FileKeyStore::new(dir)),
+            Arc::new(crate::sync_engine::vault::PlainFolders),
+            "Studio".into(),
+            Default::default(),
+        );
+        ActionContext::new(engine, std::sync::Weak::new())
     }
 
     #[test]

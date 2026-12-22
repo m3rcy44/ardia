@@ -119,6 +119,32 @@ void Answer(ACPanelQuestion *question, NSSavePanel *panel, NSModalResponse respo
 
 void Watch(ACPanelQuestion *question, NSSavePanel *panel, NSWindow *parent, Desk desk, void (^begin)(Finish finish));
 
+void StandAlone(ACPanelQuestion *question, NSSavePanel *fresh, Desk desk) {
+  __block id sessionWatch = nil;
+  void (^unwatch)() = ^{
+    if (sessionWatch) [NSNotificationCenter.defaultCenter removeObserver:sessionWatch];
+    sessionWatch = nil;
+  };
+  void (^leaveWithSession)() = ^{
+    if (question.shown != fresh || desk.quitting() || MayAskAgain(question.session, desk)) return;
+    unwatch();
+    question.shown = nil;
+    Dismiss(fresh);
+  };
+  if (question.session.isPrivate)
+    sessionWatch = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
+                                                                   object:nil
+                                                                    queue:nil
+                                                               usingBlock:^(NSNotification *) {
+                                                                 dispatch_async(dispatch_get_main_queue(), leaveWithSession);
+                                                               }];
+  fresh.level = NSModalPanelWindowLevel;
+  [fresh beginWithCompletionHandler:^(NSModalResponse response) {
+    unwatch();
+    Answer(question, fresh, response);
+  }];
+}
+
 void AskAgain(ACPanelQuestion *question, NSSavePanel *lost, NSWindow *parent, Desk desk) {
   if (question.answered || desk.quitting()) return;
   if ([lost isKindOfClass:NSOpenPanel.class]) {
@@ -135,10 +161,7 @@ void AskAgain(ACPanelQuestion *question, NSSavePanel *lost, NSWindow *parent, De
       [fresh beginSheetModalForWindow:host completionHandler:finish];
     });
   } else {
-    fresh.level = NSModalPanelWindowLevel;
-    [fresh beginWithCompletionHandler:^(NSModalResponse response) {
-      Answer(question, fresh, response);
-    }];
+    StandAlone(question, fresh, desk);
   }
 }
 

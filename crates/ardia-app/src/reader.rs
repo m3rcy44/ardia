@@ -587,7 +587,7 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     use ardia_engine::MockBrowserEngine;
     use ardia_state::BrowserStore;
@@ -663,11 +663,7 @@ mod tests {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, tab) = reader_app();
         let window = app.window_of(&tab).unwrap();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let count = wakes.clone();
-        app.set_waker(move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
+        let wakes = crate::test_fixtures::count_wakes_on_this_thread(&app);
         app.bridge.lock().readers.syncing = true;
         let settle = |active, available, changed| {
             wakes.store(0, Ordering::Relaxed);

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::rc::Rc;
 
 use ardia_engine::engine_api::ArdiaEngineApi;
@@ -12,7 +13,24 @@ pub(super) type Host = Rc<host_loop::TableLoop>;
 
 pub(crate) fn remember_wide_failure(_: &str) {}
 
+const MAIN_CORE_DUMP_FILTER: &str = "ARDIA_MAIN_CORE_DUMP_FILTER";
+
+fn restore_core_dumps_of_this_process(was: Option<&str>, setting: &Path) -> std::io::Result<()> {
+    let hex =
+        |was: &&str| (1..=8).contains(&was.len()) && was.bytes().all(|b| b.is_ascii_hexdigit());
+    match was.filter(hex) {
+        Some(was) => std::fs::write(setting, format!("0x{was}")),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn attach(table: &ArdiaEngineApi) -> anyhow::Result<(gpui::Application, Host)> {
+    if let Err(problem) = restore_core_dumps_of_this_process(
+        std::env::var(MAIN_CORE_DUMP_FILTER).ok().as_deref(),
+        Path::new("/proc/self/coredump_filter"),
+    ) {
+        log::warn!("this process's core dumps stay without its memory: {problem}");
+    }
     let host = host_loop::TableLoop::from_table(table)?;
     let native_wayland = gpui_platform::HostLoop::wayland_display(&*host).is_some();
     if native_wayland {
@@ -47,7 +65,24 @@ mod tests {
 
     use ardia_app::cli::{CliOutcome, parse};
 
+    use super::restore_core_dumps_of_this_process;
     use crate::platform::launch::{launch_args, shared_profile};
+
+    #[test]
+    fn the_main_process_gets_back_the_core_dump_filter_the_launcher_found() {
+        let folder = tempfile::tempdir().unwrap();
+        let setting = folder.path().join("coredump_filter");
+        let after = |was: Option<&str>| {
+            std::fs::write(&setting, "untouched").unwrap();
+            restore_core_dumps_of_this_process(was, &setting).unwrap();
+            std::fs::read_to_string(&setting).unwrap()
+        };
+        assert_eq!(after(Some("00000033")), "0x00000033");
+        assert_eq!(after(Some("31")), "0x31");
+        for other in [None, Some(""), Some("0x33"), Some("33 "), Some("123456789")] {
+            assert_eq!(after(other), "untouched", "{other:?}");
+        }
+    }
 
     fn retitled_by_chromium(typed: &[String]) -> Vec<OsString> {
         let title = typed.join(" ");

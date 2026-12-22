@@ -160,6 +160,7 @@ pub(crate) struct WindowsPlatformState {
 struct PlatformCallbacks {
     open_urls: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     quit: Cell<Option<Box<dyn FnMut() -> bool>>>,
+    session_end: Cell<Option<Box<dyn FnMut(SessionEnd)>>>,
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     will_open_app_menu: Cell<Option<Box<dyn FnMut()>>>,
@@ -432,16 +433,11 @@ impl WindowsPlatform {
         })
     }
 
-    fn find_current_active_window(&self) -> Option<HWND> {
-        let active_window_hwnd = unsafe { GetActiveWindow() };
-        if active_window_hwnd.is_invalid() {
-            return None;
-        }
-        self.raw_window_handles
-            .read()
-            .iter()
-            .find(|hwnd| hwnd.as_raw() == active_window_hwnd)
-            .map(|hwnd| hwnd.as_raw())
+    fn active_dialog_owner(&self) -> Option<Rc<crate::dialog::DialogOwner>> {
+        nearest_in_owner_chain(unsafe { GetActiveWindow() }, |window| {
+            self.window_from_hwnd(window)
+        })
+        .map(|window| window.dialog_owner.clone())
     }
 
     fn is_windowed(&self) -> bool {
@@ -572,6 +568,16 @@ impl WindowsPlatform {
             })
             .unwrap();
     }
+}
+
+fn nearest_in_owner_chain<T>(mut window: HWND, find: impl Fn(HWND) -> Option<T>) -> Option<T> {
+    while !window.is_invalid() {
+        if let Some(found) = find(window) {
+            return Some(found);
+        }
+        window = unsafe { GetWindow(window, GW_OWNER) }.unwrap_or_default();
+    }
+    None
 }
 
 fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
@@ -906,10 +912,7 @@ impl Platform for WindowsPlatform {
         &self,
         options: PathPromptOptions,
     ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
-        let owner = self
-            .find_current_active_window()
-            .and_then(|hwnd| self.window_from_hwnd(hwnd))
-            .map(|window| window.dialog_owner.clone());
+        let owner = self.active_dialog_owner();
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
             file_open_dialog(options, window)
         })
@@ -922,10 +925,7 @@ impl Platform for WindowsPlatform {
     ) -> Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
-        let owner = self
-            .find_current_active_window()
-            .and_then(|hwnd| self.window_from_hwnd(hwnd))
-            .map(|window| window.dialog_owner.clone());
+        let owner = self.active_dialog_owner();
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
             file_save_dialog(directory, suggested_name, window)
         })
@@ -966,6 +966,10 @@ impl Platform for WindowsPlatform {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
         self.inner.state.callbacks.quit.set(Some(callback));
+    }
+
+    fn on_session_end(&self, callback: Box<dyn FnMut(SessionEnd)>) {
+        self.inner.state.callbacks.session_end.set(Some(callback));
     }
 
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
@@ -1473,8 +1477,9 @@ impl WindowsPlatformInner {
             WM_TIMER => crate::fast::app_borrow::handle_timer(self, wparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
-            WM_QUERYENDSESSION => Some(1),
+            WM_QUERYENDSESSION => self.tell_session_end(SessionEnd::Asked, 1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+            WM_ENDSESSION => self.tell_session_end(SessionEnd::Cancelled, 0),
             _ => None,
         };
         if let Some(result) = handled {
@@ -1526,6 +1531,14 @@ impl WindowsPlatformInner {
             |callback| callback(),
         );
         Some(0)
+    }
+
+    fn tell_session_end(&self, step: SessionEnd, answer: isize) -> Option<isize> {
+        self.with_callback(
+            |callbacks| &callbacks.session_end,
+            |callback| callback(step),
+        );
+        Some(answer)
     }
 
     fn handle_end_session(&self) -> Option<isize> {
@@ -2364,6 +2377,78 @@ mod tests {
         unsafe { DestroyWindow(hwnd).unwrap() };
         super::post_presentability_change(hwnd, 0).unwrap();
         super::invalidate_frame(hwnd).unwrap();
+    }
+
+    #[test]
+    fn a_dialog_opened_from_an_owned_window_finds_the_window_behind_it() {
+        use windows::{
+            Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+            },
+            core::w,
+        };
+
+        let popup = |owner| unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("gpui_dialog_owner"),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                100,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let app_window = popup(None);
+        let page = popup(Some(app_window));
+        let stranger = popup(None);
+        let known = |window| (window == app_window).then_some(window);
+
+        assert_eq!(
+            super::nearest_in_owner_chain(app_window, known),
+            Some(app_window)
+        );
+        assert_eq!(super::nearest_in_owner_chain(page, known), Some(app_window));
+        assert_eq!(super::nearest_in_owner_chain(stranger, known), None);
+        assert_eq!(super::nearest_in_owner_chain(HWND::default(), known), None);
+        unsafe {
+            DestroyWindow(stranger).unwrap();
+            DestroyWindow(app_window).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_app_hears_that_the_session_may_end_and_that_it_goes_on() {
+        use gpui::{Platform as _, SessionEnd};
+        use std::{cell::RefCell, rc::Rc};
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION},
+        };
+
+        let platform = super::WindowsPlatform::new(true).unwrap();
+        let send =
+            |message| unsafe { SendMessageW(platform.handle, message, Some(WPARAM(0)), None).0 };
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        platform.on_session_end(Box::new({
+            let heard = heard.clone();
+            move |step| heard.borrow_mut().push(step)
+        }));
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(send(WM_ENDSESSION), 0);
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(
+            *heard.borrow(),
+            [SessionEnd::Asked, SessionEnd::Cancelled, SessionEnd::Asked]
+        );
     }
 
     #[test]

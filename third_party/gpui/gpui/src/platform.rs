@@ -464,6 +464,13 @@ bitflags::bitflags! {
 pub use platform_info::{OperatingSystem, PlatformInfo, PlatformTarget};
 
 #[expect(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Asked,
+    Cancelled,
+}
+
+#[expect(missing_docs)]
 pub trait Platform: 'static {
     /// Returns the host OS and application target reported by this backend.
     fn platform_info(&self) -> PlatformInfo;
@@ -569,6 +576,7 @@ pub trait Platform: 'static {
     fn open_with_system(&self, path: &Path);
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
+    fn on_session_end(&self, _callback: Box<dyn FnMut(SessionEnd)>) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
@@ -1563,6 +1571,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Gives keyboard input to the native view, or back to the window's own
     /// content for `None`.
     fn set_focused_native_view(&self, _id: Option<crate::NativeViewId>) {}
+
+    fn leave_keys_to_pointer(&self, _leaves: bool) {}
     /// Registers the callback that decides whether a mouse event at a
     /// position belongs to a native view instead of the window's content.
     fn on_hit_test_native_view(

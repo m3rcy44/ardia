@@ -329,6 +329,10 @@ pub fn main() {
             settings::shoot_settings_in_each_language,
         ),
         (
+            "delete-profile",
+            settings::shoot_the_question_before_deleting_a_profile,
+        ),
+        (
             "new-tab-command-bar-settings",
             settings::shoot_new_tab_command_bar,
         ),

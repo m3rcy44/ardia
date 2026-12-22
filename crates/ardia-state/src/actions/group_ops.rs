@@ -510,7 +510,7 @@ impl Tx<'_> {
                 )?;
             }
         }
-        self.remove_tabs_after(&members, false, pick);
+        self.remove_tabs_after(&members, private, pick);
         Ok(())
     }
 

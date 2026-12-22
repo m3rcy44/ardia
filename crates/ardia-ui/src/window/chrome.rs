@@ -33,6 +33,7 @@ pub struct ChromeUi {
     )>,
     pub url_buttons_hover: bool,
     pub zoom_bubble: bool,
+    pub zoom_pane: Option<TabId>,
     pub overlay_closed_epoch: u64,
     pub edge: bool,
     pub peek_hover: bool,
@@ -64,6 +65,7 @@ impl ChromeUi {
             toolbar_popover,
             url_buttons_hover,
             zoom_bubble,
+            zoom_pane,
             overlay_closed_epoch,
             edge,
             peek_hover,
@@ -86,6 +88,7 @@ impl ChromeUi {
             && *toolbar_popover == other.toolbar_popover
             && *url_buttons_hover == other.url_buttons_hover
             && *zoom_bubble == other.zoom_bubble
+            && *zoom_pane == other.zoom_pane
             && *overlay_closed_epoch == other.overlay_closed_epoch
             && *edge == other.edge
             && *peek_hover == other.peek_hover

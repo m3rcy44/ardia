@@ -230,6 +230,52 @@ fn writing_into_a_watched_folder_reports_that_folder() {
     assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
 }
 
+#[test]
+fn a_stop_with_no_time_left_returns_while_a_change_is_still_being_handled() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let (_dir, folder) = tmp_sub("watched");
+    let handling = Arc::new(AtomicBool::new(false));
+    let inside = Arc::clone(&handling);
+    let (release, held) = mpsc::channel::<()>();
+    let held = parking_lot::Mutex::new(held);
+    let watcher = Arc::new(FolderWatcher::new(Box::new(move |_| {
+        inside.store(true, Ordering::SeqCst);
+        let _ = held.lock().recv_timeout(Duration::from_secs(5));
+        inside.store(false, Ordering::SeqCst);
+    })));
+    watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
+    write_until_seen(
+        |touch| fs::write(folder.join("p.json"), touch.to_string()).unwrap(),
+        || handling.load(Ordering::SeqCst),
+        "a change being handled",
+    );
+    let left = Arc::downgrade(&watcher);
+    assert!(!watcher.stop_by(Instant::now()));
+    assert!(
+        handling.load(Ordering::SeqCst),
+        "the stop waited for the handler"
+    );
+    drop(release);
+    let deadline = Instant::now() + EVENT_CEILING;
+    while left.upgrade().is_some() {
+        assert!(Instant::now() < deadline, "the watcher is let go of");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_stop_with_time_left_finishes_before_it_returns() {
+    let (_dir, folder) = tmp_sub("watched");
+    let watcher = std::sync::Arc::new(FolderWatcher::new(Box::new(|_| {})));
+    watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
+    let left = std::sync::Arc::downgrade(&watcher);
+    assert!(watcher.stop_by(std::time::Instant::now() + EVENT_CEILING));
+    assert!(left.upgrade().is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn renaming_or_symlinking_a_watched_ancestor_reanchors_before_the_leaf_appears() {

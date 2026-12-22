@@ -241,6 +241,12 @@ pub fn native_site_wanted(
     crate::native_popover::site_wanted(c, &spec, native_site_anchor(c, page, sidebar_toggle))
 }
 
+pub fn zoom_room() -> (f32, f32) {
+    let margin = ardia_theme::layout::panel::POPOVER_MARGIN;
+    let bar = ZOOM_BAR + 2.0 * crate::primitives::controls::POPOVER_BORDER;
+    (ZOOM_WIDTH + 2.0 * PAGE_MARGIN, bar + 2.0 * margin)
+}
+
 pub fn zoom_rect(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {
     let place = popover_place(
         c,

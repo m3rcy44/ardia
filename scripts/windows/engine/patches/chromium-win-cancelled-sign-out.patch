@@ -1,0 +1,22 @@
+Windows only. Ardia stays open when a sign-out or shutdown is cancelled (#14183). Windows then sends every window
+WM_ENDSESSION with a false wParam, which means that the session goes on. Chromium ended the browser on every
+WM_ENDSESSION. Removable when Chromium's PreHandleMSG checks wParam itself.
+
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
+@@ -419,12 +419,15 @@
+ bool BrowserDesktopWindowTreeHostWin::PreHandleMSG(UINT message,
+                                                    WPARAM w_param,
+                                                    LPARAM l_param,
+                                                    LRESULT* result) {
+   switch (message) {
+     case WM_ENDSESSION:
++      if (!w_param) {
++        break;
++      }
+       chrome::SessionEnding();
+       return true;
+     case WM_INITMENUPOPUP:
+       if (UsesNativeSystemMenu()) {
+         GetSystemMenu()->UpdateStates();
+       }

@@ -1,5 +1,6 @@
 mod backend;
 mod paths;
+mod stopping;
 mod streams;
 
 pub use backend::FolderWatcher;

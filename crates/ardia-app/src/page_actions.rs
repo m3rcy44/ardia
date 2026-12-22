@@ -363,7 +363,6 @@ impl AppCoordinator {
     }
 
     pub fn choose_files_to_open(&self, window: Option<WindowId>) -> Result<(), String> {
-        let engine = self.engine().ok_or("there's no engine")?;
         let state = self.store.snapshot();
         let window = window.or_else(|| focused_window(&state));
         let private = window
@@ -372,23 +371,20 @@ impl AppCoordinator {
             .is_some_and(|shown| {
                 shown.kind == WindowKind::Incognito || shown.profile_id.is_incognito()
             });
-        let parent = window
-            .as_ref()
-            .filter(|_| self.config.hosts_native_windows)
-            .and_then(|id| self.engine_window(id));
-        let reply = engine.choose_files_to_open(parent);
-        let me = self.weak();
-        self.spawn(async move {
-            match reply.await {
-                Ok(paths) => {
-                    if let Some(me) = me.upgrade() {
-                        me.open_chosen_files(window.as_ref(), private, paths);
-                    }
-                }
-                Err(problem) => log::debug!("the open panel didn't answer: {problem}"),
-            }
-        });
-        Ok(())
+        self.ask_for_files_to_open(window, private)
+    }
+
+    pub(crate) fn say_the_file_picker_failed(&self, window: Option<&WindowId>, problem: &str) {
+        log::error!("the picker for files to open failed: {problem}");
+        if let Some(window) = window {
+            self.notify_toast(
+                window,
+                ToastKind::Error,
+                format!("Couldn't open the file picker\n{problem}"),
+                None,
+                None,
+            );
+        }
     }
 
     fn files_window(&self, requested: Option<&WindowId>, private: bool) -> Option<WindowId> {
@@ -506,6 +502,27 @@ pub(crate) mod tests {
         let window = state.window_order.first().cloned().expect("a window");
         let tab = state.active_tab(window.as_str()).expect("a tab").id.clone();
         (app, window, tab)
+    }
+
+    #[test]
+    fn a_file_picker_that_fails_says_so_in_the_window_that_asked() {
+        let (app, window, _) = save_test_app("picker-failed");
+        app.say_the_file_picker_failed(Some(&window), "no file chooser");
+        app.say_the_file_picker_failed(Some(&WindowId::new("gone")), "closed");
+        let state = app.store().snapshot();
+        let toasts: Vec<_> = state
+            .windows
+            .values()
+            .flat_map(|window| &window.chrome.toasts)
+            .map(|toast| (toast.kind, toast.message.as_str()))
+            .collect();
+        assert_eq!(
+            toasts,
+            [(
+                ToastKind::Error,
+                "Couldn't open the file picker\nno file chooser"
+            )]
+        );
     }
 
     #[test]

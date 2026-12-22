@@ -57,8 +57,37 @@ pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
 pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-const FILE_PICKER_PORTAL_MISSING: &str =
-    "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+const FILE_PICKER_PORTAL_MISSING: &str = "Your system has no file picker for apps. Install xdg-desktop-portal and the version for your desktop, then try again.";
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn file_picker_problem(error: ashpd::Error) -> anyhow::Error {
+    use ashpd::zbus;
+
+    let nobody_answers = |error: &zbus::Error| match error {
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        _ => false,
+    };
+    let missing = match &error {
+        ashpd::Error::PortalNotFound(_) => true,
+        ashpd::Error::Zbus(error) | ashpd::Error::Portal(ashpd::PortalError::ZBus(error)) => {
+            nobody_answers(error)
+        }
+        _ => false,
+    };
+    if missing {
+        anyhow!(FILE_PICKER_PORTAL_MISSING)
+    } else {
+        error.into()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlatformHandlers {
@@ -1142,11 +1171,7 @@ impl Platform for LinuxPlatform {
                 {
                     Ok(request) => request,
                     Err(err) => {
-                        let result = match err {
-                            ashpd::Error::PortalNotFound(_) => anyhow!(FILE_PICKER_PORTAL_MISSING),
-                            err => err.into(),
-                        };
-                        let _ = done_tx.send(Err(result));
+                        let _ = done_tx.send(Err(file_picker_problem(err)));
                         return;
                     }
                 };
@@ -1204,13 +1229,7 @@ impl Platform for LinuxPlatform {
                     let request = match request_builder.send().await {
                         Ok(request) => request,
                         Err(err) => {
-                            let result = match err {
-                                ashpd::Error::PortalNotFound(_) => {
-                                    anyhow!(FILE_PICKER_PORTAL_MISSING)
-                                }
-                                err => err.into(),
-                            };
-                            let _ = done_tx.send(Err(result));
+                            let _ = done_tx.send(Err(file_picker_problem(err)));
                             return;
                         }
                     };
@@ -2068,6 +2087,40 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_desktop_without_a_file_picker_is_told_what_to_install() {
+        use ashpd::zbus::{self, fdo, message::Message};
+
+        let answered_with = |name: &str| {
+            let asked = Message::method_call("/org/freedesktop/portal/desktop", "OpenFile")
+                .unwrap()
+                .build(&())
+                .unwrap();
+            let answer = Message::error(&asked.header(), name)
+                .unwrap()
+                .build(&"not provided by any .service files")
+                .unwrap();
+            zbus::Error::from(answer)
+        };
+        let told = |error: ashpd::Error| file_picker_problem(error).to_string();
+        let unknown = "org.freedesktop.DBus.Error.ServiceUnknown";
+        for missing in [
+            ashpd::Error::Portal(ashpd::PortalError::ZBus(answered_with(unknown))),
+            ashpd::Error::Zbus(answered_with(unknown)),
+            fdo::Error::ServiceUnknown("no portal".into()).into(),
+            fdo::Error::NameHasNoOwner("no portal".into()).into(),
+        ] {
+            assert_eq!(told(missing), FILE_PICKER_PORTAL_MISSING);
+        }
+        for other in [
+            ashpd::Error::Zbus(answered_with("org.freedesktop.DBus.Error.AccessDenied")),
+            ashpd::Error::Portal(ashpd::PortalError::Failed("the disk is full".into())),
+        ] {
+            assert_ne!(told(other), FILE_PICKER_PORTAL_MISSING);
+        }
+    }
 
     struct QuietHost;
 

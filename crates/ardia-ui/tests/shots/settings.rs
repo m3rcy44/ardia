@@ -289,6 +289,58 @@ pub(super) fn shoot_settings_in_each_language() {
     ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
 }
 
+pub(super) fn shoot_the_question_before_deleting_a_profile() {
+    for language in ["en", "zh-Hans"] {
+        for (name, shared, has_containers) in [
+            ("normal", false, true),
+            ("default", false, true),
+            ("shared-with-containers", true, true),
+            ("shared-without-containers", true, false),
+        ] {
+            let mut shot = settings_shot(language, Pane::Profiles);
+            let default = ardia_state::ProfileId::default_profile();
+            let work = ardia_state::ProfileId::new("work");
+            shot.host.dispatch(Action::CreateProfileAs {
+                id: work.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            });
+            let state = shot.host.store().snapshot();
+            for container in &state.profiles[&work].containers {
+                if !has_containers {
+                    shot.host.dispatch(Action::DeleteContainer {
+                        profile: work.clone(),
+                        container: container.id.clone(),
+                    });
+                }
+            }
+            if shared {
+                shot.host.dispatch(Action::ShareProfileData {
+                    profile: work.clone(),
+                    with: default.clone(),
+                });
+            }
+            let asked = if name == "default" { default } else { work };
+            let deleted = shot.host.data_deleted_with(&asked).try_recv();
+            let deleted = deleted.expect("the mock answers").expect("at once");
+            let question =
+                ardia_ui::settings::delete_profile_question(&state.profiles[&asked].name, deleted);
+            shot.cx.update(ardia_ui::alert::install_prompt_builder);
+            let answer = shot
+                .cx
+                .update_window(shot.handle, |_, window, cx| {
+                    ardia_ui::prompt_confirmation(window, cx, &question)
+                })
+                .expect("the window is open");
+            shot.settle();
+            shot.save(&format!("delete-profile-{name}-{language}"), 0, 2000);
+            drop(answer);
+        }
+    }
+    ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
+}
+
 pub(super) fn shoot_the_browser_window_in_each_language() {
     for language in ["en", "zh-Hans"] {
         let mut shot = Shot::open(|host, window| {

@@ -1,4 +1,5 @@
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -10,6 +11,12 @@ pub(super) struct History {
     generation: u64,
     last_identity_reset: u64,
     clearing: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Clears {
+    asked: u64,
+    waiting: Vec<SyncSender<()>>,
 }
 
 pub(crate) struct Reset<'a>(&'a Client);
@@ -36,8 +43,24 @@ impl Client {
     pub(super) fn enqueue_local_clear(&self) -> Option<mpsc::Receiver<()>> {
         let _pause = self.changing_history(false);
         let (ack, done) = mpsc::sync_channel(1);
-        self.tx.send(Msg::ClearLocal(ack)).ok()?;
-        Some(done)
+        {
+            let mut clears = self.clears.lock();
+            clears.asked += 1;
+            clears.waiting.push(ack);
+        }
+        self.wake().then_some(done)
+    }
+
+    pub(super) fn deliver_local(&self, day: String, line: String) {
+        self.deliver(Msg::Local {
+            day,
+            line,
+            after_clears: self.local_clears(),
+        });
+    }
+
+    pub(super) fn local_clears(&self) -> u64 {
+        self.clears.lock().asked
     }
 
     pub fn replace_install_id(&self) -> String {
@@ -72,6 +95,26 @@ impl Client {
             delivery.watch = None;
         }
         (saved.install_id(), delivery)
+    }
+}
+
+impl super::Worker {
+    pub(super) fn carry_out_clears(&mut self) {
+        let waiting = std::mem::take(&mut self.client.clears.lock().waiting);
+        if waiting.is_empty() {
+            return;
+        }
+        self.local.clear();
+        for ack in waiting {
+            let _ = ack.send(());
+        }
+    }
+
+    pub(super) fn record_local(&mut self, day: String, line: String, after_clears: u64) {
+        self.carry_out_clears();
+        if after_clears == self.client.local_clears() {
+            self.local.record(day, line);
+        }
     }
 }
 

@@ -72,11 +72,13 @@ mod key_follow;
 mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
+mod owed_page_focus;
 mod popup_focus;
 #[cfg(test)]
 mod probes;
 #[cfg(test)]
 mod quiet_bar_tests;
+mod screen_loss;
 mod side_panel_focus;
 mod store_draw;
 mod swipes;
@@ -194,6 +196,7 @@ pub struct BrowserWindowView {
     page_focus: Option<PageFocusWait>,
     commit_refocus_after_menu: Vec<TabId>,
     commit_refocus_in_flight: Vec<TabId>,
+    owed_page_focus: owed_page_focus::OwedPageFocus,
     menu_overlay_active: bool,
     extension_home_shown: Option<TabId>,
     clicked_page: Option<(TabId, String)>,
@@ -233,6 +236,7 @@ pub struct BrowserWindowView {
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
     peek_focus: Option<(TabId, Option<TabId>)>,
     restore_tick: Option<Task<()>>,
+    screen_loss: screen_loss::ScreenLoss,
     covers: Option<crate::window::page_full_screen::Covers>,
     cover_task: Option<Task<()>>,
     cover_turns: crate::window::page_full_screen::CoverTurns,
@@ -413,7 +417,7 @@ impl BrowserWindowView {
         let rename_focus = rename_input.focus_handle(cx);
         let sidebar_edge = crate::window::sidebar_peek::SidebarEdge::new(window, cx);
         let toast_focus = [cx.focus_handle(), cx.focus_handle()];
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().leaves_keys_to_pointer();
         let mut subscriptions = vec![
             cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| this.sync_shortcuts(cx)),
             cx.on_focus(&focus, window, |_, window, cx| {
@@ -446,6 +450,7 @@ impl BrowserWindowView {
             cx.observe_button_layout_changed(window, |this, _, cx| {
                 crate::scale::sync(&this.state, cx);
             }),
+            screen_loss::follow_displays(window, cx),
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 crate::sidebar::strip_drag::note_window_visibility(
                     &this.window_id,
@@ -619,6 +624,7 @@ impl BrowserWindowView {
             page_focus: None,
             commit_refocus_after_menu: Vec::new(),
             commit_refocus_in_flight: Vec::new(),
+            owed_page_focus: Default::default(),
             menu_overlay_active: false,
             extension_home_shown: None,
             clicked_page: None,
@@ -653,6 +659,7 @@ impl BrowserWindowView {
             full_screen_counts: Default::default(),
             peek_focus: None,
             restore_tick: None,
+            screen_loss: Default::default(),
             covers: None,
             cover_task: None,
             cover_turns: Default::default(),
@@ -901,6 +908,9 @@ impl BrowserWindowView {
         }
         if topics.contains(HostTopics::MENU_CLOSED) {
             self.retry_page_focus_after_menu(window, cx);
+        }
+        if topics.contains(HostTopics::MENU_BAR) {
+            self.note_full_screen_display(window, cx);
         }
         if !switcher_open && !self.needs_host_redraw(topics) {
             return;
@@ -3657,14 +3667,6 @@ impl BrowserWindowView {
         }
     }
 
-    fn take_commit_refocus_in_flight(&mut self, tab: &TabId) -> bool {
-        let Some(index) = self.commit_refocus_in_flight.iter().position(|t| t == tab) else {
-            return false;
-        };
-        self.commit_refocus_in_flight.swap_remove(index);
-        true
-    }
-
     fn focus_committed_page(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_refocus_in_flight.push(tab.clone());
         let view = cx.weak_entity();
@@ -3988,10 +3990,6 @@ impl BrowserWindowView {
         window.is_fullscreen() || self.page_full_screen.acted()
     }
 
-    fn full_screen_page(&self) -> Option<&Arc<Tab>> {
-        self.state.fullscreen_tab(self.window_id.as_str())
-    }
-
     pub(crate) fn set_window_full_screen(
         &mut self,
         on: bool,
@@ -4039,6 +4037,7 @@ impl BrowserWindowView {
             Step::ExitPage(tab) => self.host.send(HostCommand::ExitPageFullScreen(tab)),
         }
         self.lift_covers(window, cx);
+        self.note_full_screen_display(window, cx);
         self.record_window_full_screen(window, cx);
         if let Some(peek) = self.state.shown_peek(self.window_id.as_str())
             && page.as_ref().is_some_and(|tab| *tab != peek.tab_id)
@@ -5787,7 +5786,7 @@ impl BrowserWindowView {
         }
         self.sync_toolbar_field_hover(toolbar_address_visible, &shown_tabs, window, cx);
         let report_sheet = self.report_sheet(window, cx);
-        self.ui.zoom_bubble = self.site.zoom_bubble();
+        self.note_zoom_owner();
         self.ui.note_window(window);
         let ui = &self.ui;
         let kept = self.sidebar_state.clone();
@@ -5848,6 +5847,7 @@ impl BrowserWindowView {
             crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
+        self.settle_owed_page_focus(window, cx);
         if (active.as_ref().map(|tab| &tab.id) != self.focus_tab.as_ref()
             || !self.commit_refocus_after_menu.is_empty())
             && !self.menu_or_prompt_holds_keys()
@@ -5896,7 +5896,7 @@ impl BrowserWindowView {
         let site_panels = crate::popovers::closing::site_panels(
             self.window_id.as_str(),
             presentation.gpui,
-            active.as_ref().map(|tab| &tab.id),
+            self.panel_owner(presentation.gpui, active_id.as_ref()),
             presentation.gpui.and_then(site_anchor),
             self.site
                 .panel_animation(presentation.gpui, presentation.immediate),

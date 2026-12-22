@@ -1,0 +1,38 @@
+id: slow-work-under-phone-store-lock
+valid:
+  - |
+    fn f(inner: &Inner) -> Vec<String> {
+        inner.store.with_tabs(|data| data.open.iter().map(|tab| tab.url.clone()).collect())
+    }
+  - |
+    fn f(inner: &Inner) {
+        let tabs = ranked_tabs(inner);
+        build_suggestions(&query, &ranking, &tabs, &options);
+    }
+  - |
+    impl OmniboxState {
+        fn config(&self) -> Arc<Config> {
+            Arc::clone(&self.config.read())
+        }
+    }
+invalid:
+  - |
+    fn f(inner: &Inner) {
+        inner.store.with_tabs(|data| {
+            let rows = rows_of(data);
+            build_suggestions(&query, &ranking, &rows, &options)
+        });
+    }
+  - |
+    fn f(store: &Store) {
+        store.with_tabs(|data| store.db.read(|conn| rows::open_tabs(conn)));
+    }
+  - |
+    fn f(store: &Store) {
+        store.with_tabs(|data| store.db.writer().flush());
+    }
+  - |
+    fn f(inner: &Inner) {
+        let config = inner.omnibox.config.read();
+        rank(&config.engine);
+    }

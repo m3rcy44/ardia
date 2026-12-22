@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPipes } from "../verify-packaged-features.mjs";
@@ -15,29 +15,37 @@ export const FILMING = "film-flow is filming";
 export const isWindowsPackage = (path) => /-setup\.exe$/i.test(path) || existsSync(join(path, "Ardia.exe"));
 export const onHostedRunner = (env = process.env) => env.GITHUB_ACTIONS === "true" && env.RUNNER_ENVIRONMENT === "github-hosted";
 
-const needsRealInput = ({ params }) =>
-  Boolean(params?.modifiers) || [params?.actions ?? []].flat().some((step) => step.native || step.modifiers);
+const SEEDS = ["session.json", "telemetry.json", "onboarding.json", "release-notes.json"];
+const FRAME = Object.freeze([8, 8, 1296, 808]);
+const HELD = Object.freeze([[1, "alt"], [2, "ctrl"], [8, "shift"]]);
 
-export function recorderSteps({ sessionSeed, telemetrySeed, seesReleaseNotes }, actions, windowKind = "main") {
+export function filmsMainWindow(windowKind = "main") {
   if (windowKind !== "main") throw new Error(`this scenario films the ${windowKind} window, and the Windows recorder can only crop to the main one yet`);
-  const real = actions.find(needsRealInput);
-  if (real) throw new Error(`"${real.label}" does nothing on Windows without a real touchpad or mouse and keyboard; film it with scripts/agent/film-windows`);
-  if (sessionSeed.profiles.default.theme || telemetrySeed?.sharing !== false || !telemetrySeed.decidedAt || seesReleaseNotes) {
-    throw new Error("this scenario seeds a theme, a telemetry choice or seen release notes, which the Windows recorder can't do yet");
+}
+
+export function realSteps({ method, params }) {
+  if (method === "tabs.click" && params.modifiers) {
+    if (params.modifiers & ~HELD.reduce((known, [bit]) => known | bit, 0)) throw new Error(`the Windows recorder can't hold every key in tabs.click modifiers ${params.modifiers}`);
+    const keys = HELD.filter(([bit]) => params.modifiers & bit).map(([, key]) => key).join("+");
+    return [`keydown ${keys}`, `click page:${params.x},${params.y} left`, `keyup ${keys}`];
   }
-  const { url } = sessionSeed.tabs[0];
-  return [
-    ...Object.entries(sessionSeed.settings).map(([name, value]) => `setting ${name} ${JSON.stringify(value)}`),
-    ...(url && url !== "ardia://newtab" ? [`open ${url}`] : []),
-    ...(sessionSeed.windows[0].sidebarOpen ? [] : ['control input {"actions":[{"type":"key","key":"ctrl-s"}]}']),
-    "wait 2",
-    `note ${FILMING}`,
-  ];
+  const native = method === "input" ? params.actions.filter((action) => action.native) : [];
+  if (!native.length) return null;
+  if (native.some(({ type, dx }) => type !== "scroll" || dx)) {
+    throw new Error("Ardia has no swipe between pages on Windows yet (#12394), and a hosted runner has no touchpad to swipe on, so this would film something else");
+  }
+  if (native.length !== params.actions.length) throw new Error("the Windows recorder can't mix a real scroll with other input in one step; give each its own");
+  return native.filter(({ dy }) => dy).map(({ x, y, dy }) => `wheel window:${x},${y} ${dy < 0 ? "down" : "up"}`);
+}
+
+export function prepareData(side, data) {
+  for (const name of SEEDS.filter((seed) => existsSync(join(side.dataDir, seed)))) cpSync(join(side.dataDir, name), join(data, name));
+  const session = JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
+  for (const window of session.windows) window.frame = [...FRAME];
+  writeFileSync(join(data, "session.json"), JSON.stringify(session));
 }
 
 export function windowOnDesktop(printed) {
-  const refused = /^.* {2}-> {2}(?!\{).*$/m.exec(printed);
-  if (refused) throw new Error(`Ardia refused a step that sets the scenario up: ${refused[0]}`);
   const found = /window (-?\d+),(-?\d+) to (-?\d+),(-?\d+) on a (\d+)x(\d+) desktop/.exec(printed);
   if (!found) throw new Error(`the Windows recorder never said where Ardia's window is: ${printed.slice(-400)}`);
   const [left, top, right, bottom, width, height] = found.slice(1).map(Number);
@@ -93,24 +101,30 @@ export function windowsDeps() {
         .split(/\s+/).filter(Boolean).map(Number);
     },
     async launchApp({ appCopy, env, side, actions, windowKind }) {
+      filmsMainWindow(windowKind);
+      const real = actions.filter(({ type }) => type === "rpc").flatMap((action) => realSteps(action) ?? []);
       const tapDir = env.ARDIA_FRAME_TAP;
       const temp = join(tapDir, "temp");
       const scenario = join(temp, "scenario.txt");
       const plan = join(temp, "plan.json");
       mkdirSync(temp, { recursive: true });
-      writeFileSync(scenario, `${recorderSteps(side, actions, windowKind).join("\n")}\n`);
+      writeFileSync(scenario, `wait 2\nnote ${FILMING}\n`);
       writeFileSync(plan, JSON.stringify({ [side.side]: { sha: basename(side.sourceApp).padEnd(10) } }));
       powershell(`Set-DisplayResolution -Width ${DESKTOP.width} -Height ${DESKTOP.height} -Force`, "resizing the desktop");
+      const data = mkdtempSync(join(process.env.RUNNER_TEMP, "ardia-film-data-"));
+      prepareData(side, data);
       const appEnv = { ...process.env, ...env, TEMP: temp, TMP: temp };
       delete appEnv.ARDIA_FRAME_TAP;
-      const args = ["-NoProfile", "-File", RECORDER, "-App", appCopy, "-Plan", plan, "-Scenario", scenario, "-Side", side.side, "-Out", tapDir, "-Live"];
+      const args = ["-NoProfile", "-File", RECORDER, "-App", appCopy, "-Plan", plan, "-Scenario", scenario, "-Side", side.side, "-Out", tapDir, "-Data", data, "-Live"];
       const recorder = spawn("pwsh", args, { env: appEnv, stdio: ["pipe", "pipe", "inherit"] });
       recorder.stdin.on("error", () => {});
-      const recording = { recorder, temp, raw: join(tapDir, `${side.side}.mp4`), report: join(tapDir, `${side.side}-ffmpeg.log`) };
+      const recording = { recorder, temp, data, raw: join(tapDir, `${side.side}.mp4`), report: join(tapDir, `${side.side}-ffmpeg.log`) };
       recordings.set(tapDir, recording);
       spawn("pwsh", ["-NoProfile", "-File", KEEP_IN_FRONT, "-Recorder", String(recorder.pid), "-App", appCopy], { stdio: ["ignore", "ignore", "inherit"] });
       recorder.stdout.on("data", (text) => process.stderr.write(text));
-      recording.window = windowOnDesktop(await whenPrinted(recorder, recorder.stdout, new RegExp(FILMING), "The Windows recorder", 150_000));
+      const printed = await whenPrinted(recorder, recorder.stdout, new RegExp(FILMING), "The Windows recorder", 150_000);
+      if (real.length && !printed.includes("in front: True")) throw new Error("Windows kept another window in front of Ardia, so real keys and clicks would miss it");
+      recording.window = windowOnDesktop(printed);
     },
     findSocket(socketPath) {
       const { temp } = recordings.get(join(dirname(socketPath), "tap"));
@@ -118,6 +132,18 @@ export function windowsDeps() {
       const [recorders, free] = data ? windowsPipes(join(temp, data), readdirSync("\\\\.\\pipe\\")) : [];
       return free ?? recorders;
     },
+    realInput(tapDir, method, params) {
+      const steps = realSteps({ method, params });
+      const { recorder } = recordings.get(tapDir);
+      return steps && (async () => {
+        for (const step of steps) {
+          const done = whenPrinted(recorder, recorder.stdout, /step done/, `"${step}"`, 20_000);
+          recorder.stdin.write(`${step}\n`);
+          await done;
+        }
+      })();
+    },
+    appVersion: (appCopy) => JSON.parse(readFileSync(join(appCopy, "Ardia.build.json"), "utf8")).version,
     async stopFilming(tapDir) {
       const recording = recordings.get(tapDir);
       if (exited(recording.recorder)) throw new Error("the Windows recorder stopped before the scenario ended");
@@ -139,11 +165,13 @@ export function windowsDeps() {
       return video;
     },
     async finishRecording(tapDir) {
-      const recorder = recordings.get(tapDir)?.recorder;
+      const { recorder, data } = recordings.get(tapDir) ?? {};
       recordings.delete(tapDir);
-      if (!recorder || exited(recorder)) return;
-      spawnSync("taskkill", ["/T", "/F", "/PID", String(recorder.pid)]);
-      await stop(recorder, "SIGKILL");
+      if (recorder && !exited(recorder)) {
+        spawnSync("taskkill", ["/T", "/F", "/PID", String(recorder.pid)]);
+        await stop(recorder, "SIGKILL");
+      }
+      if (data) rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     },
   };
 }

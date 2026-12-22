@@ -9,7 +9,13 @@ order: 2
 ---
 # Windows blocked Ardia
 
-If Ardia can't start, install or update and Windows gives error **4551** or **1260**, a security policy on your PC blocked it. **Installing Ardia again won't help**, even if Ardia's message suggests it.
+If Ardia can't start, install or update and Windows gives error **4551** or **1260**, a security policy on your PC blocked it. **Installing Ardia again won't help**, even if an older Ardia's message suggests it.
+
+These errors are blocks too:
+
+- **786:** a security policy, like 1260.
+- **4556**, **4557**, **4558**, **4580** and **4582:** the file's reputation.
+- **4559** and **4581:** Windows couldn't finish checking the file. Check your internet connection and try again later.
 
 Error **577** is different: a damaged or incomplete file causes it too. Install the latest version from [ardia.dev/downloads](https://ardia.dev/downloads/) once. If the error comes back, a policy blocked Ardia, and the rest of this page applies.
 

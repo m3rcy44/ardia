@@ -102,6 +102,10 @@ impl SiteUi {
         }
     }
 
+    pub(crate) fn zoom_target(&self) -> Option<&TabId> {
+        self.zoom_target.as_ref()
+    }
+
     pub(crate) fn zoom_bubble(&self) -> bool {
         self.zoom_bubble.is_some()
     }

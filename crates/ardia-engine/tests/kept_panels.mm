@@ -264,6 +264,21 @@ static void APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow() {
   [normal close];
 }
 
+static void ALonePrivatePanelLeavesWithItsSession() {
+  NSWindow *normal = Window(@"normal"), *busy = PrivateWindow(@"private two", 7), *sheet = Window(@"sheet"), *asking = PrivateWindow(@"private one", 7);
+  [busy beginSheet:sheet completionHandler:nil];
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [asking close];
+  CHECK(Until(^{ return Alone(asked.panel) != nil; }));
+  [normal close];
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+  CHECK(Alone(asked.panel));
+  [busy endSheet:sheet];
+  [busy close];
+  CHECK(Until(^{ return Alone(asked.panel) == nil; }));
+  NothingReopened(asked, @[]);
+}
+
 static void ANormalPanelNeverReopensOnAPrivateWindow() {
   NSWindow *normal = Window(@"normal"), *asking = Window(@"asking"), *secret = PrivateWindow(@"private one", 7);
   Asked asked = Ask([NSSavePanel savePanel], asking);
@@ -373,6 +388,7 @@ int main(int argc, char **argv) {
         {"private-same-session", APrivatePanelReopensInItsOwnSession},
         {"private-last-window", APrivatePanelEndsWithItsLastWindow},
         {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
+        {"private-alone-ends", ALonePrivatePanelLeavesWithItsSession},
         {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
         {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
         {"open-panel", AnOpenPanelIsCancelledWithItsPage},

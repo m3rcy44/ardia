@@ -30,11 +30,14 @@ else:
 };
 
 test("a scenario reads one step per line and keeps JSON and spaces whole", () => {
-  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\n'), [
+  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\n'), [
     ["setting", 'mouseShortcuts {"a b": ["mouse:middle"]}'],
     ["key", "ctrl+shift+l"],
     ["click", "95,400 middle"],
     ["type", "two words"],
+    ["press", "page:4,5"],
+    ["release", ""],
+    ["wheel", "window:130,360 down 3"],
   ]);
 });
 
@@ -42,6 +45,8 @@ test("a scenario that can't run is refused before a runner starts, with its line
   assert.match(parse("wait 1\njump 3"), /^line 2: no step called jump/);
   assert.match(parse("click here"), /^line 1: click can't take 'here'/);
   assert.match(parse("click 1,2 side"), /click can't take/);
+  assert.match(parse("move tab:1,2"), /move can't take/);
+  assert.match(parse("wheel 1,2 3"), /wheel can't take/);
   assert.match(parse("control run {command: x}"), /^line 1: control needs JSON/);
   assert.match(parse("shot ../out"), /shot can't take/);
   assert.match(parse("wait 100\nwait 100"), /keep it under 180 s/);

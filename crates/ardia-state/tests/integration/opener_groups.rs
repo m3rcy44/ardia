@@ -68,6 +68,37 @@ fn a_pinned_opener_gathers_its_background_links_into_one_group() {
     );
 }
 
+#[test]
+fn a_pinned_openers_links_gather_in_its_own_window_after_their_group_moved_away() {
+    let mut w = World::new();
+    let first = w.open();
+    let pinned = w.open_tab(&first, "https://mail.example");
+    w.set_pin(&pinned, Some(TabPin::Row));
+    w.open_tab(&first, "https://other.example");
+    cmd_click_groups(&mut w);
+    let moved = w.open_child(&first, &pinned, "https://a.example", true);
+    let away = w.state.group_of(moved.as_str()).unwrap().id.clone();
+    let second = w.open();
+    w.act(Action::MoveGroupToWindow {
+        group: away.clone(),
+        window: second.clone(),
+    });
+    let one = w.open_child(&first, &pinned, "https://b.example", true);
+    check_invariants(&w.state);
+    let here = w.state.group_of(one.as_str()).expect("a new group").clone();
+    assert_ne!(here.id, away);
+    assert_eq!(here.window_id, first);
+    let two = w.open_child(&first, &pinned, "https://c.example", true);
+    check_invariants(&w.state);
+    let here = w.state.group_of(two.as_str()).unwrap().clone();
+    assert_eq!(here.tab_ids, [one.clone(), two.clone()]);
+    let order = &w.state.windows[&first].tab_ids;
+    let at = |tab: &TabId| order.iter().position(|t| t == tab).unwrap();
+    assert_eq!(at(&two), at(&one) + 1);
+    let away = &w.state.groups[&away];
+    assert_eq!((&away.window_id, &away.tab_ids), (&second, &vec![moved]));
+}
+
 fn self_dissolving_group(w: &mut World, tabs: &[&TabId]) -> GroupId {
     let group = w
         .act(Action::CreateGroup {

@@ -107,6 +107,7 @@ fn handed(app: &AppCoordinator, tab: &TabId) -> oneshot::Receiver<Outcome> {
 
 #[gpui::test]
 fn pressing_done_on_the_card_answers_through_the_app(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let (app, tab, handle) = opened(cx);
     let mut answer = handed(&app, &tab);
     settle(&app, cx);
@@ -117,6 +118,7 @@ fn pressing_done_on_the_card_answers_through_the_app(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn pressing_cancel_on_the_card_answers_through_the_app(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let (app, tab, handle) = opened(cx);
     let mut answer = handed(&app, &tab);
     settle(&app, cx);
@@ -133,6 +135,7 @@ fn shows(cx: &mut TestAppContext, handle: AnyWindowHandle, selector: &'static st
 
 #[gpui::test]
 fn take_over_folds_the_card_and_the_pill_still_answers_done(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let (app, tab, handle) = opened(cx);
     let mut answer = handed(&app, &tab);
     settle(&app, cx);
@@ -147,6 +150,7 @@ fn take_over_folds_the_card_and_the_pill_still_answers_done(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_press_in_the_page_folds_the_card_and_cancel_still_answers(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let (app, tab, handle) = opened(cx);
     let mut answer = handed(&app, &tab);
     settle(&app, cx);
@@ -162,6 +166,7 @@ fn a_press_in_the_page_folds_the_card_and_cancel_still_answers(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_agents_own_input_never_folds_the_card(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let (app, tab, handle) = opened(cx);
     let _answer = handed(&app, &tab);
     settle(&app, cx);

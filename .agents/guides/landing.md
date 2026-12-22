@@ -38,7 +38,8 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      [Opt-in, holds and waivers](#opt-in-holds-and-waivers);
    - Vouch labelled the author `vouch:trusted`;
    - Codex (`chatgpt-codex-connector`) reviewed the head: its review summary comment reads completed on the head
-     commit with no unresolved findings (or the PR has `codex-waived`). Codex editing that comment re-runs the gate.
+     commit with no unresolved findings (or the PR has `codex-waived`). `gate.serve()` polls Codex on waiting `land` PRs
+     every minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later.
      That summary can stay on running after the review ended (#13398). Once Codex has said nothing for 15 minutes the gate
      says so: comment `@codex review` again. Codex's own result comment never counts, because it names only the first ten
      characters of the commit;
@@ -58,9 +59,12 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      first, or wait until its base has landed and the PR targets `main`, then do the same;
    - When several open PRs share a head, they share the strictest verdict.
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
-     It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a
-     minute while one of them waits and for up to 50 minutes. An event GitHub cancels because a newer one replaced it
-     loses nothing: the run that replaced it reads the same PRs.
+     `Land` starts on `pull_request_target`, its 15-minute schedule, or `workflow_dispatch` (including wake dispatches
+     from the PR shepherd when a PR's verdict drifted or stayed pending after a 50-minute session). It does not subscribe
+     to `workflow_run`, `check_run`, or `issue_comment`, avoiding per-check run storms while `gate.serve()` already sweeps
+     every PR labelled `land` and every PR updated since its last pass once a minute while one of them waits (for up to
+     50 minutes). An event GitHub cancels because a newer one replaced it loses nothing: the run that replaced it reads
+     the same PRs.
      A run that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled `Land / evaluate` on a
      head means only that, and one still running may be serving other PRs: read the `Land gate` check instead.
 3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
@@ -149,8 +153,9 @@ so Land nudges it. On each `pull_request_target` event, Land's `nudge` job fetch
 and reads `board.json`'s `generatedAt`, the time `scripts/agent/land` measures. When the board is over 5 minutes old
 (or unreadable, or dated more than 5 minutes ahead) and no shepherd run started in the last 5 minutes, it dispatches
 the shepherd (`.github/land/nudge.cjs`). The job holds only `actions: write` and `contents: read`, checks out only the
-default branch and reads no pull request data. It nudges only the shepherd: the gate already runs on
-pull request, workflow run and check run events, and its schedule is only a backup. The nudge needs pull
+default branch and reads no pull request data. It nudges only the shepherd; the shepherd in turn dispatches `land.yml`
+for a head if any PR's live verdict disagrees with its written `Land gate` check or stays pending with no active `Land`
+run. The nudge needs pull
 request activity, so during a quiet stretch with no PR events the board can still age until the schedule fires.
 
 - **Landed bases.** A PR whose base branch already landed in `main` is retargeted to `main`.

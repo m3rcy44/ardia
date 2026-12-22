@@ -628,7 +628,15 @@ impl Window {
     }
 
     /// Tells the platform which native view, if any, the focused handle belongs to.
-    pub(super) fn sync_native_view_focus(&mut self) {
+    pub(super) fn sync_native_view_focus(&mut self, cx: &App) {
+        let leaves = self.focus.is_none_or(|focus| {
+            let handles = cx.focus_handles.read();
+            handles
+                .handles
+                .get(focus)
+                .is_none_or(|focus| focus.leaves_keys_to_pointer)
+        });
+        self.platform_window.leave_keys_to_pointer(leaves);
         self.native_views.retain(|view| view.strong_count() > 0);
         if self.native_views.is_empty() {
             return;
@@ -1484,6 +1492,29 @@ mod tests {
             ]
         );
         assert!(native_view_input_steps(Vec::new(), [(HitboxId(1), main)].into_iter()).is_empty());
+    }
+
+    #[gpui::test]
+    fn only_a_marked_handle_or_no_focus_leaves_the_keys_to_the_pointer(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        let platform_window = cx.test_window(window.into());
+        let resting = cx.update(|cx| cx.focus_handle().leaves_keys_to_pointer());
+        for leaves in [true, false, true] {
+            window
+                .update(cx, |view, window, cx| {
+                    let handle = if leaves { &resting } else { &view.other_focus };
+                    window.focus(handle, cx);
+                })
+                .unwrap();
+            assert_eq!(platform_window.leaves_keys_to_pointer(), leaves);
+        }
+        window
+            .update(cx, |view, window, cx| {
+                window.focus(&view.other_focus, cx);
+                window.blur(cx);
+            })
+            .unwrap();
+        assert!(platform_window.leaves_keys_to_pointer());
     }
 
     #[gpui::test]

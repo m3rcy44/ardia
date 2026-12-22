@@ -757,10 +757,8 @@ impl X11Client {
                             Event::ButtonPress(press)
                                 if press.response_type == xproto::BUTTON_PRESS_EVENT =>
                             {
-                                if press.detail == u8::from(xproto::ButtonIndex::M3)
-                                    && let Some((window, _)) = self.native_view_owner(press.child)
-                                {
-                                    window.native_views.focus_for_context_press(&press);
+                                if let Some((window, _)) = self.native_view_owner(press.child) {
+                                    window.native_views.focus_for_page_press(&press);
                                 }
                                 xcb_connection
                                     .allow_events(xproto::Allow::REPLAY_POINTER, press.time)
@@ -1143,6 +1141,11 @@ impl X11Client {
         state
             .windows
             .get(&win)
+            .or_else(|| {
+                state.windows.values().find(|window_reference| {
+                    window_reference.window.native_views.is_key_window(win)
+                })
+            })
             .map(|window_reference| window_reference.window.clone())
             .or_else(|| crate::fast::composition::x11::input_window(win))
     }
@@ -1352,12 +1355,16 @@ impl X11Client {
                     handle_visibility_changed(self.0.borrow_mut(), event.window);
                 }
             }
-            Event::FocusIn(event) | Event::FocusOut(event)
-                if crate::fast::x11_focus::is_inferior(event.detail) => {}
+            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {
+                self.get_window(event.event)?
+                    .native_views
+                    .move_keys_off_window();
+            }
+            Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
                     if let Some((window, id)) = self.native_view_owner(event.event) {
-                        window.native_views.notify_focused(id);
+                        window.native_views.view_focused(id);
                         self.0.borrow_mut().note_active(window.x_window);
                     }
                     return Some(());
@@ -1371,6 +1378,7 @@ impl X11Client {
                 }
                 drop(state);
                 self.enable_ime();
+                window.native_views.move_keys_off_window();
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -1378,6 +1386,7 @@ impl X11Client {
                 {
                     return Some(());
                 }
+                window.native_views.window_lost_focus();
                 window.set_active(false);
                 let mut state = self.0.borrow_mut();
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
@@ -1909,6 +1918,9 @@ impl X11Client {
     fn xim_handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::KeyPress(event) | Event::KeyRelease(event) => {
+                let focus_window = self
+                    .get_window(event.event)
+                    .map_or(event.event, |window| window.x_window);
                 let mut state = self.0.borrow_mut();
                 state.pre_key_char_down = Some(keystroke_from_xkb(
                     &state.xkb,
@@ -1917,7 +1929,7 @@ impl X11Client {
                 ));
                 let (mut ximc, mut xim_handler) = state.take_xim()?;
                 drop(state);
-                xim_handler.window = event.event;
+                xim_handler.window = focus_window;
                 ximc.forward_event(
                     xim_handler.im_id,
                     xim_handler.ic_id,

@@ -214,7 +214,7 @@ impl AppCoordinator {
         });
     }
 
-    fn notify_toast(
+    pub(crate) fn notify_toast(
         &self,
         window: &WindowId,
         kind: ToastKind,

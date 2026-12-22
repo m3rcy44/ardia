@@ -91,6 +91,10 @@ fn repair_one(receipt: &Receipt, name: &str, target: &Path, mut copies: Vec<Path
         log::info!(target: "ardia_app::plugins::v3", "{name}'s update was interrupted, so its earlier copy was put back");
     }
     for copy in copies {
+        if !matches_receipt(receipt, &copy) {
+            let folder = copy.file_name().unwrap_or_default().display();
+            log::info!(target: "ardia_app::plugins::v3", "removing {folder}, a leftover copy of {name} that matches no installed version");
+        }
         if let Err(problem) = step(|| std::fs::remove_dir_all(&copy)) {
             log::warn!(target: "ardia_app::plugins::v3", "a leftover copy of {name} couldn't be removed: {problem}");
         }

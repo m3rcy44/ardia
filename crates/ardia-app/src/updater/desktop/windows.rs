@@ -48,6 +48,10 @@ fn peek_install() -> Option<Install> {
         .unwrap_or_else(updates::read_current_install)
 }
 
+fn kept_build(key: &str) -> Option<u64> {
+    default_string(key)?.parse().ok()
+}
+
 fn feed() -> updates::Feed {
     updates::Feed::release(Updater::feed_override())
 }
@@ -174,14 +178,29 @@ impl DesktopUpdateDriver for WindowsDriver {
     }
 
     fn after_launch(coordinator: &AppCoordinator) {
-        if let Some(build) = default_string(INSTALL_FAILED_KEY) {
+        let installed = install().map_or(0, |install| install.build);
+        let failed = kept_build(INSTALL_FAILED_KEY).filter(|build| *build > installed);
+        if default_string(INSTALL_FAILED_KEY).is_some() {
             with_prefs(|prefs| prefs.set(INSTALL_FAILED_KEY, Value::Null));
+        }
+        let blocked = data_dir()
+            .and_then(|dir| {
+                updates::take_blocked_note(&dir.join(updates::DOWNLOADS_FOLDER), installed)
+            })
+            .filter(|(build, _)| failed.is_none_or(|failed| failed <= *build));
+        let notice = if let Some((build, code)) = blocked {
+            log::info!("[updater] build {build} was refused before it changed anything ({code})");
+            updates::blocked_notice(code)
+        } else if let Some(build) = failed {
             log::info!(
                 "[updater] the installer for build {build} didn't start when Ardia last quit"
             );
-            if !coordinator.show_update_notice(updates::install_failure_notice()) {
-                log::info!("[updater] no window to tell about the failed update");
-            }
+            updates::install_failure_notice()
+        } else {
+            return;
+        };
+        if !coordinator.show_update_notice(notice) {
+            log::info!("[updater] no window to tell about the failed update");
         }
     }
 

@@ -138,11 +138,13 @@ impl BrowserWindowView {
             })
             .collect();
         let panels = sources.site_panels;
-        let zoom_shown = [&panels.leaving, &panels.active]
+        let zoom = [&panels.active, &panels.leaving]
             .into_iter()
             .flatten()
-            .any(|(panel, _)| panel.popover == Popover::Zoom);
-        if zoom_shown && chrome.active.is_some() {
+            .find(|(panel, _)| panel.popover == Popover::Zoom);
+        if let Some((panel, _)) = zoom.filter(|_| chrome.active.is_some()) {
+            let anchor = crate::site::render::toolbar_button_anchor(chrome, &panel.popover);
+            let page = self.site_panel_page(chrome, page, &panel.popover, &panel.owner, anchor);
             claims.push(StageClaim {
                 key: StageKey::Zoom,
                 rect: crate::site::render::zoom_rect(chrome, page, sources.sidebar_toggle),

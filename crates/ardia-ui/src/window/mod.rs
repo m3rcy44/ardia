@@ -25,6 +25,7 @@ pub mod hover_hold;
 pub(crate) mod keyboard_claim;
 pub mod layout;
 pub mod leaving_key;
+pub mod lost_screen;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;

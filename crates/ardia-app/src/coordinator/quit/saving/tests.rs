@@ -162,3 +162,177 @@ fn a_late_save_after_the_engine_committed_keeps_the_committed_quit() {
     );
     quit.resume.send(()).unwrap();
 }
+
+fn system_quit_while_a_file_is_refused(
+    in_the_apps_folder: bool,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, impl FnOnce()) {
+    let own = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let owed = if in_the_apps_folder { &own } else { &other }
+        .path()
+        .join("owed.json");
+    let refused = ardia_fs::durable::refuse_writes_to(&owed);
+    ardia_fs::durable::save_later(
+        owed.clone(),
+        b"{}".to_vec(),
+        ardia_fs::durable::Options::PLAIN,
+    );
+    let mock = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::IdGen::with_launch("owed"),
+        )),
+        mock.clone(),
+        CoordinatorConfig {
+            data_dir: Some(own.path().to_owned()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    mock.emit(terminate_requested(None));
+    app.pump();
+    let let_it_save = move || {
+        drop(refused);
+        assert!(ardia_fs::durable::flush_path(&owed, GIVE_UP));
+        drop((own, other));
+    };
+    (app, mock, let_it_save)
+}
+
+#[test]
+fn a_system_quit_never_waits_for_a_file_outside_its_own_folder() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (_app, mock, let_it_save) = system_quit_while_a_file_is_refused(false);
+    let answered = answers(&mock);
+    let_it_save();
+    assert_eq!(answered, 1, "another folder's file held the answer back");
+}
+
+#[test]
+fn a_system_quit_still_waits_for_a_file_in_its_own_folder() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock, let_it_save) = system_quit_while_a_file_is_refused(true);
+    let answered = answers_while_the_save_is_refused(&app, &mock);
+    let_it_save();
+    assert_eq!(
+        answered, 0,
+        "the quit was answered before its file was saved"
+    );
+    pump_until_answered(&app, &mock);
+}
+
+fn answers_while_the_save_is_refused(app: &AppCoordinator, mock: &MockBrowserEngine) -> usize {
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(1));
+        app.pump();
+    }
+    answers(mock)
+}
+
+fn pump_until_answered(app: &AppCoordinator, mock: &MockBrowserEngine) {
+    let limit = Instant::now() + GIVE_UP;
+    while answers(mock) == 0 {
+        assert!(Instant::now() < limit, "the quit was never answered");
+        app.pump();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn an_approval_still_waiting_to_be_saved_is_on_disk_before_a_system_quit_is_answered() {
+    use ardia_state::automation_rules::{APPROVALS_DOC, Approvals, HOOKS_FILE};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(HOOKS_FILE),
+        r#"{"hooks": [{"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}]}"#,
+    )
+    .unwrap();
+    let mock = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::IdGen::with_launch("approval"),
+        )),
+        mock.clone(),
+        CoordinatorConfig {
+            data_dir: Some(data.path().to_owned()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let key = app.automation_rules_view().pending[0].key.clone();
+    let approvals = data.path().join(APPROVALS_DOC);
+    let refused = ardia_fs::durable::refuse_writes_to(&approvals);
+    app.approve_rule(&key);
+    mock.emit(terminate_requested(None));
+    app.pump();
+    let answered = answers_while_the_save_is_refused(&app, &mock);
+    drop(refused);
+    assert!(ardia_fs::durable::flush_path(&approvals, GIVE_UP));
+    assert_eq!(
+        answered, 0,
+        "the quit was answered before the approval was saved"
+    );
+    pump_until_answered(&app, &mock);
+    let saved = serde_json::from_slice(&std::fs::read(&approvals).unwrap()).unwrap();
+    assert!(Approvals::from_value(&saved).is_approved(&key));
+}
+
+#[test]
+fn a_session_that_may_end_saves_even_if_windows_asks_while_the_main_thread_holds_the_app_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let store = Arc::new(store);
+    let engine = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
+    app.start();
+    app.pump();
+    assert!(store.flush(GIVE_UP));
+    open_window(&app);
+    let windows = store.snapshot().windows.len();
+    {
+        let _held = app.bridge.lock();
+        app.save_before_the_session_ends();
+    }
+    let (reopened, _) = BrowserStore::open(
+        DataDir::new(copy_of_the_session(dir.path()).path()),
+        LoadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reopened.snapshot().windows.len(), windows);
+    open_window(&app);
+    assert_eq!(store.snapshot().windows.len(), windows + 1);
+    assert!(store.flush(GIVE_UP));
+}
+
+fn copy_of_the_session(from: &std::path::Path) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("session.json"), copy.path().join("session.json")).unwrap();
+    copy
+}
+
+#[test]
+fn the_wait_when_the_session_may_end_counts_towards_the_wait_at_the_end() {
+    use super::{SAVE_LIMIT, left_after};
+    assert_eq!(left_after(Duration::ZERO), SAVE_LIMIT * 2);
+    assert_eq!(left_after(SAVE_LIMIT), SAVE_LIMIT);
+    assert_eq!(left_after(SAVE_LIMIT * 5), Duration::ZERO);
+}
+
+#[test]
+fn a_cancelled_sign_out_gives_the_next_quit_its_whole_wait_back() {
+    let quit = system_quit_behind_a_stuck_save(None);
+    assert_eq!(*quit.app.waited_for_session_end.lock(), Duration::ZERO);
+    quit.app.save_before_the_session_ends();
+    assert!(*quit.app.waited_for_session_end.lock() >= super::SAVE_LIMIT);
+    quit.app.session_goes_on();
+    assert_eq!(*quit.app.waited_for_session_end.lock(), Duration::ZERO);
+    quit.resume.send(()).unwrap();
+}

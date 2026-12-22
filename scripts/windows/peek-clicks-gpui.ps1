@@ -133,6 +133,7 @@ function Pump-Http {
       $page = switch ($ctx.Request.Url.AbsolutePath) {
         "/target" { $targetPage }
         "/links-elsewhere" { $linksPage.Replace("/target", "$elsewhere/target") }
+        "/links-new-tab" { $linksPage.Replace("href=`"/target`"", "target=`"_blank`" href=`"$elsewhere/target`"") }
         default { $linksPage }
       }
       $body = [System.Text.Encoding]::UTF8.GetBytes($page)
@@ -235,11 +236,11 @@ function Send-Click([string[]]$keys, [string]$where) {
   if ($sent -ne $expected) { throw "SendInput sent $sent of $expected events" }
 }
 
-function Run-Case([string]$modifier, [string[]]$keys, [string]$expect, [switch]$OtherSite, [switch]$Pinned) {
-  $label = "peek=$modifier, $(if ($keys.Count) { $keys -join '+' } else { 'plain' }) click$(if ($OtherSite) { ' to another site' })$(if ($Pinned) { ' in a pinned tab' })"
+function Run-Case([string]$modifier, [string[]]$keys, [string]$expect, [switch]$OtherSite, [switch]$Pinned, [switch]$NewTabLink) {
+  $label = "peek=$modifier, $(if ($keys.Count) { $keys -join '+' } else { 'plain' }) click$(if ($OtherSite) { ' to another site' })$(if ($Pinned) { ' in a pinned tab' })$(if ($NewTabLink) { ' that asks for a new tab' })"
   Invoke-Control "settings.set" @{ values = @{ peekModifier = $modifier } } | Out-Null
   $target = "$(if ($OtherSite) { $elsewhere } else { $base })/target"
-  $tab = Open-Links $(if ($OtherSite) { "links-elsewhere" } else { "links" })
+  $tab = Open-Links $(if ($NewTabLink) { "links-new-tab" } elseif ($OtherSite) { "links-elsewhere" } else { "links" })
   if ($Pinned) {
     Invoke-Control "run" @{ command = "togglePinnedRow" } | Out-Null
     $pinDeadline = (Get-Date).AddSeconds(5)
@@ -391,12 +392,15 @@ try {
   $script:writer.NewLine = "`n"
   $script:reader = New-Object System.IO.StreamReader($pipe, $utf8, $false, 4096, $true)
 
-  $hello = Invoke-Control "hello" @{ protocol = 4 }
+  $hello = $null
+  while (-not $hello) {
+    try { $hello = Invoke-Control "hello" @{ protocol = 4 } } catch { if ("$_" -notmatch "Ardia didn't answer in time" -or (Get-Date) -ge $deadline) { throw } }
+  }
   if ($hello.app -ne "Ardia") { throw "hello returned app='$($hello.app)'" }
   $statusDeadline = (Get-Date).AddSeconds(30)
   $status = $null
   while ((Get-Date) -lt $statusDeadline) {
-    $status = Invoke-Control "status" @{}
+    try { $status = Invoke-Control "status" @{} } catch { if ("$_" -notmatch "Ardia didn't answer in time") { throw } }
     if ($status.started -and $status.windows -ge 1) { break }
     Wait-Pumping 100
   }
@@ -408,6 +412,8 @@ try {
   Run-Case "shift" @() "navigate" -OtherSite
   Run-Case "shift" @() "peek" -OtherSite -Pinned
   Run-Case "shift" @() "navigate" -Pinned
+  Run-Case "shift" @() "peek" -OtherSite -Pinned -NewTabLink
+  Run-Case "shift" @() "peek" -OtherSite -NewTabLink
   Run-Case "alt" @() "navigate"
   Run-Case "alt" @("alt") "peek"
   Run-Case "off" @() "navigate"

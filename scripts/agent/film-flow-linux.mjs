@@ -68,16 +68,20 @@ export function whenPrinted(child, stream, pattern, what, timeoutMs = 15_000) {
   return new Promise((resolve, reject) => {
     let text = "";
     const timer = setTimeout(() => reject(new Error(`${what} wasn't ready after ${timeoutMs / 1000} s: ${text.slice(-400)}`)), timeoutMs);
-    const settle = (finish, value) => {
-      clearTimeout(timer);
-      finish(value);
-    };
-    stream.setEncoding("utf8").on("data", (chunk) => {
+    const read = (chunk) => {
       text += chunk;
       if (pattern.test(text)) settle(resolve, text);
-    });
-    child.once("error", (error) => settle(reject, new Error(`${what} didn't start: ${error.message}`)));
-    child.once("exit", (code) => settle(reject, new Error(`${what} exited ${code}: ${text.slice(-400)}`)));
+    };
+    const failed = (error) => settle(reject, new Error(`${what} didn't start: ${error.message}`));
+    const left = (code) => settle(reject, new Error(`${what} exited ${code}: ${text.slice(-400)}`));
+    const settle = (finish, value) => {
+      clearTimeout(timer);
+      stream.off("data", read);
+      child.off("error", failed).off("exit", left);
+      finish(value);
+    };
+    stream.setEncoding("utf8").on("data", read);
+    child.once("error", failed).once("exit", left);
   });
 }
 
@@ -94,6 +98,9 @@ export function linuxDeps() {
   const recordings = new Map();
   return {
     asPressed: pressAsLinux,
+    appVersion: () => {
+      throw new Error("this scenario marks release notes as seen, which a Linux package can't be asked for yet");
+    },
     prepareAppCopy(source, copyDir) {
       mkdirSync(copyDir, { recursive: true });
       const [command, args] = source.endsWith(".tar.xz") ? ["tar", ["-xJf", source, "-C", copyDir]] : ["cp", ["-a", source, copyDir]];

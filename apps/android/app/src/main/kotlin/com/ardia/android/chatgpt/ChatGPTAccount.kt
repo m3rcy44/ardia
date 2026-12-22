@@ -61,7 +61,7 @@ data class ChatGPTAccountState(
     val accountLabel: String? get() = connection?.takeIf { isConnected }?.let { it.identity.email ?: it.identity.name ?: "ChatGPT account" }
 }
 
-class ChatGPTAccount(context: Context, private val secrets: ChatGPTSecrets = ChatGPTSecrets(File(context.applicationContext.noBackupFilesDir, "ChatGPT"))) {
+class ChatGPTAccount(context: Context, private val secrets: ChatGPTSecrets = ChatGPTSecrets { File(context.applicationContext.noBackupFilesDir, "ChatGPT") }) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(ChatGPTAccountState())
     private val writes = Executors.newSingleThreadExecutor { Thread(it, "ardia-chatgpt-secrets").apply { isDaemon = true } }

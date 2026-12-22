@@ -4439,6 +4439,7 @@ mod macos {
                     } else {
                         Look::PerElement(alpha)
                     });
+                    gpui_macos::wait_for_drawable(&*window).expect("a drawable to draw into");
                     let started = std::time::Instant::now();
                     assert!(
                         window.draw(&scene),

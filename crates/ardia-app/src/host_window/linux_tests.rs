@@ -28,7 +28,7 @@ fn linux_geometry_follows_gpui_bounds_and_visibility(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn linux_maximize_wakes_the_pump_and_a_plain_resize_does_not(cx: &mut gpui::TestAppContext) {
     use ardia_ui::UiHost;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     let app = coordinator("hw-linux-look");
     let id = app.focused_window().expect("initial window");
@@ -39,12 +39,9 @@ fn linux_maximize_wakes_the_pump_and_a_plain_resize_does_not(cx: &mut gpui::Test
         host_window::backend::observe(&app, &id, handle, cx);
         handle
     });
-    let wakes = std::sync::Arc::new(AtomicUsize::new(0));
-    let counted = wakes.clone();
-    app.set_waker(move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-    });
-    wakes.store(0, Ordering::SeqCst);
+    let wakes = crate::test_fixtures::count_wakes_on_this_thread(&app);
+    let elsewhere = app.clone();
+    std::thread::spawn(move || elsewhere.wake()).join().unwrap();
     cx.simulate_window_resize(handle, gpui::size(gpui::px(900.), gpui::px(600.)));
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
     cx.update(|cx| {

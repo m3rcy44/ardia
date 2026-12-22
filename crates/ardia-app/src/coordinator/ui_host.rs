@@ -823,8 +823,8 @@ impl UiHost for AppCoordinator {
         self.ask_in_window(&window_id, question)
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> Receiver<bool> {
-        self.profile_data_stays(profile)
+    fn data_deleted_with(&self, profile: &ProfileId) -> ardia_ui::settings::DeletedReply {
+        self.data_deleted_with(profile)
     }
 
     fn confirm_attached(
@@ -973,6 +973,10 @@ impl UiHost for AppCoordinator {
         platform::will_exit_page_full_screen(self);
     }
 
+    fn window_sight(&self, window: &gpui::Window) -> ardia_ui::window::lost_screen::Sighting {
+        platform::window_sight(self, window)
+    }
+
     fn window_corner(&self, window: &gpui::Window) -> Option<ardia_ui::WindowCorner> {
         crate::window_corner::corner(window)
     }
@@ -986,13 +990,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
-        let engine_tab = self.engine_tabs.left(tab_id)?;
-        let engine = self.engine()?;
-        self.forget_gone_views();
-        let view = self.side()?.borrow().views.get(&engine_tab)?.clone();
-        engine
-            .page_view(&view, ardia_engine::PageViewQuery::IsEditingText)
-            .ok()
+        self.page_editing_text_of(tab_id)
     }
 
     fn sidebar_player_tab(&self, window_id: &WindowId, profile_id: &ProfileId) -> Option<TabId> {

@@ -254,6 +254,7 @@ fn a_pump_coalesces_tab_switches_into_the_final_tabs_menu(cx: &mut gpui::TestApp
 fn sync_menu_skips_scroll_progress_ticks_and_updates_on_real_changes(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use std::sync::Arc;
 
     use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, PageScrollAck, ViewToken};
@@ -588,6 +589,7 @@ fn localize_menus_translates_marked_and_tile_pin_items_and_keeps_user_names() {
 
 #[gpui::test]
 fn sync_menu_defers_while_native_menu_tracks_and_flushes_after_end(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use std::sync::Arc;
 
     use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, PageScrollAck, ViewToken};

@@ -130,6 +130,7 @@ chromium-selector-token-collector-fast-path.patch
 chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
 chromium-regexp-interpreter-fallback.patch
+chromium-console-flood-limit.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch
@@ -152,3 +153,4 @@ chromium-win-renderer-efficiency.patch
 chromium-win-app-user-model-id.patch
 chromium-win-companion-fullscreen.patch
 chromium-win-hot-cold-split.patch
+chromium-win-cancelled-sign-out.patch

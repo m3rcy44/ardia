@@ -158,6 +158,7 @@ impl Desk {
 fn little_ardia_opens_kept_on_top_and_keep_window_on_top_lets_other_windows_overlap_it(
     cx: &mut TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let desk = Desk::open(cx);
     assert!(
         kept_on_top(desk.handle, cx),
@@ -177,6 +178,7 @@ fn little_ardia_opens_kept_on_top_and_keep_window_on_top_lets_other_windows_over
 fn settings_rises_with_a_kept_on_top_little_ardia_and_settles_back_once_it_is_released(
     cx: &mut TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let desk = Desk::open(cx);
     let settings = desk.open_settings(cx);
     assert!(
@@ -201,6 +203,7 @@ fn settings_rises_with_a_kept_on_top_little_ardia_and_settles_back_once_it_is_re
 fn an_extension_popup_from_little_ardia_opens_as_its_dialog_in_front_of_it(
     cx: &mut TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let desk = Desk::open(cx);
     assert!(
         !desk.app.opens_as_child_popup(&desk.little),

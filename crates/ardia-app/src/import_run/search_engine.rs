@@ -160,18 +160,15 @@ impl AppCoordinator {
     }
 
     fn infer_search_engine(&self, id: &str) {
-        let state = self.store.snapshot();
-        let mut next = (*state).clone();
-        let mut settings = (*next.settings).clone();
-        let mut meta = (*next.settings_meta).clone();
-        settings.apply(
-            &mut meta,
-            &ardia_state::settings::SettingsPatch::new().set("searchEngine", id),
-            false,
-            true,
-        );
-        next.settings = Arc::new(settings);
-        next.settings_meta = Arc::new(meta);
-        self.store.replace(next);
+        let patch = ardia_state::settings::SettingsPatch::new().set("searchEngine", id);
+        self.store.edit(|state| {
+            let mut next = state.clone();
+            let mut settings = (*next.settings).clone();
+            let mut meta = (*next.settings_meta).clone();
+            settings.apply(&mut meta, &patch, false, true);
+            next.settings = Arc::new(settings);
+            next.settings_meta = Arc::new(meta);
+            Some((next, ()))
+        });
     }
 }

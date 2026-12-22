@@ -1,5 +1,6 @@
 pub mod documents;
 pub mod guard;
+mod locked;
 pub mod migrations;
 pub mod pin_guard;
 pub mod session;
@@ -29,8 +30,8 @@ use directory_sync::sync_dir;
 use platform::private_new_file;
 use rename::rename_no_replace;
 use serde_json::Value;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -144,6 +145,7 @@ fn pause_here(slot: &parking_lot::Mutex<Vec<RenamePause>>, root: &Path) {
 pub struct DataDir {
     root: PathBuf,
     fence: std::sync::Arc<WriteFence>,
+    locks: locked::LockWait,
 }
 
 impl PartialEq for DataDir {
@@ -157,19 +159,6 @@ impl Eq for DataDir {}
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static ASIDE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const ASIDE_ATTEMPTS: usize = 16;
-
-fn not_regular() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")
-}
-
-fn open_regular(path: &Path) -> io::Result<Option<File>> {
-    match platform::read_options().open(path) {
-        Ok(file) if file.metadata()?.is_file() => Ok(Some(file)),
-        Ok(_) => Err(not_regular()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
 
 pub fn aside_name(name: &str, now: i64, n: u64) -> String {
     format!(
@@ -218,6 +207,7 @@ impl DataDir {
         DataDir {
             root: root.into(),
             fence: std::sync::Arc::default(),
+            locks: Default::default(),
         }
     }
 
@@ -246,11 +236,9 @@ impl DataDir {
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn read(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PersistError> {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
-        let Some(file) = open_regular(&self.path(name)?)? else {
+        let Some(bytes) = self.locks.read(&self.path(name)?, max_bytes as u64 + 1)? else {
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > max_bytes {
             return Err(PersistError::Json(JsonProblem::TooLarge));
         }
@@ -423,7 +411,7 @@ impl DataDir {
         R: Fn(&Path, &Path) -> io::Result<()>,
     {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
-        let Some(mut source) = open_regular(&self.path(name)?)? else {
+        let Some(mut source) = self.locks.open(&self.path(name)?)? else {
             return Ok(None);
         };
         let temp = self.root.join(format!(

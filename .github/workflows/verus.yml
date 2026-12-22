@@ -105,6 +105,12 @@ jobs:
             ~/.cargo/git/db
           key: verus-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock') }}
           restore-keys: verus-cargo-v1-Linux-X64-
+      - id: verus-target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.pdd-kit/verus/targets
+          key: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-
       - name: Install PDD Kit and its pinned Verus
         run: |
           set -euo pipefail
@@ -175,3 +181,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: verus-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock') }}
+      - name: Prune incremental Verus target state
+        if: ${{ success() && steps.verus-target-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          [ ! -d "$HOME/.pdd-kit/verus/targets" ] || find "$HOME/.pdd-kit/verus/targets" -type d -name incremental -prune -exec rm -rf {} +
+      - if: ${{ success() && steps.verus-target-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.pdd-kit/verus/targets
+          key: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}

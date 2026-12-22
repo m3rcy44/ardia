@@ -2736,13 +2736,13 @@ impl SyncEngine {
         };
         let store = self.host.store().clone();
         let apply = move || {
-            let mut stamps = stamps.into_iter();
-            let current = store.snapshot();
-            if let Some(next) =
-                pin_choices::with_marks(&current, &marks, &mut || stamps.next().unwrap_or_default())
-            {
-                pin_choices::from_sync(|| store.replace(next));
-            }
+            pin_choices::from_sync(|| {
+                store.edit(|current| {
+                    let mut stamps = stamps.iter().cloned();
+                    let mut stamp = || stamps.next().unwrap_or_default();
+                    pin_choices::with_marks(current, &marks, &mut stamp).map(|next| (next, ()))
+                })
+            });
         };
         if self.host.has_main() {
             self.host.post(move |_| apply());

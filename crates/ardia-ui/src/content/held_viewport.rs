@@ -374,6 +374,22 @@ impl BrowserWindowView {
             None => (active, self.prompt_page(c, page, active)),
         })
     }
+    pub(crate) fn zoom_page(&self, c: &Chrome, page: Rect, tab: &TabId, room: (f32, f32)) -> Rect {
+        let full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
+        let split = !full && self.state.split_of(tab.as_str()).is_some();
+        let Some(tab) = self.state.tab(tab.as_str()).filter(|_| split) else {
+            return page;
+        };
+        let pane = self.prompt_page(c, page, tab);
+        let w = pane.w.max(room.0.min(page.w));
+        let h = pane.h.max(room.1.min(page.h));
+        Rect::new(
+            pane.x.min(page.right() - w),
+            pane.y.min(page.bottom() - h),
+            w,
+            h,
+        )
+    }
     pub(crate) fn prompt_page(&self, c: &Chrome, page: Rect, tab: &Tab) -> Rect {
         let pane = self.active_pane(page, &tab.id);
         let local = Rect::new(pane.x - page.x, pane.y - page.y, pane.w, pane.h);

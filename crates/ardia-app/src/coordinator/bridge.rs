@@ -130,6 +130,7 @@ pub(crate) struct EngineTabState {
     pub theme_stale: bool,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
+    pub opened_here: Option<crate::stopped_loads::OpenedHere>,
 }
 
 #[derive(Default)]
@@ -403,6 +404,7 @@ pub struct Bridge {
     #[cfg(test)]
     pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub import_asked: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,
     pub sync_status: SyncStatus,

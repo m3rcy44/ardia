@@ -40,6 +40,7 @@ pub(crate) struct TestWindowState {
     hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
+    leaves_keys_to_pointer: bool,
     revealed_native_views: Vec<NativeViewId>,
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
@@ -186,6 +187,7 @@ impl TestWindow {
             appearance_change_callback: None,
             attached_native_views: Rc::new(Cell::new(0)),
             focused_native_view: None,
+            leaves_keys_to_pointer: false,
             revealed_native_views: Vec::new(),
             reveals_native_views: false,
             woken_native_views: Vec::new(),
@@ -441,6 +443,11 @@ impl TestWindow {
     /// How many native views are attached to the window.
     pub fn attached_native_view_count(&self) -> usize {
         self.0.lock().attached_native_views.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(&self) -> bool {
+        self.0.lock().leaves_keys_to_pointer
     }
 
     /// The native view the window last gave keyboard input to.
@@ -1003,6 +1010,10 @@ impl PlatformWindow for TestWindow {
         let attached_native_views = self.0.lock().attached_native_views.clone();
         attached_native_views.set(attached_native_views.get() + 1);
         Some(Box::new(Attachment(attached_native_views)))
+    }
+
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.lock().leaves_keys_to_pointer = leaves;
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {

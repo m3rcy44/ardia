@@ -95,6 +95,10 @@ pub enum ShellEffect {
         id: u64,
         request: crate::path_picker::PathRequest,
     },
+    ChooseFilesToOpen {
+        window: Option<WindowId>,
+        private: bool,
+    },
     DisplayOptions(ardia_ui::look::DisplayOptions),
     SystemReduceMotion(bool),
     ScreenLocked,

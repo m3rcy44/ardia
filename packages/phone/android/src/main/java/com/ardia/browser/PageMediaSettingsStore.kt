@@ -45,7 +45,7 @@ class PageMediaSettingsStore(private val preferences: SharedPreferences?) {
 
     companion object {
         const val STANDARD_SKIP = 15
-        private const val FILE = "ardia-page-media"
+        const val FILE = "ardia-page-media"
         private const val KEEPS_PLAYING = "keepsPlaying"
         private const val SKIP_SECONDS = "skipSeconds"
         private const val AUTOMATIC_PICTURE_IN_PICTURE = "automaticPictureInPicture"

@@ -176,6 +176,7 @@ impl AppCoordinator {
             self.effect(ShellEffect::OpenUtility(kind));
         }
         self.schedule_release_notes_after_update();
+        self.finish_profile_deletions();
         self.mark_dirty();
     }
 }

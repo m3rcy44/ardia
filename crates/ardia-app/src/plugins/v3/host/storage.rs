@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,13 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::{PluginCtx, STOPPED, options_arg, text_arg};
+use crate::state_files;
+
+mod budget;
+mod loaded;
+
+use budget::{check_files_budget, check_plugin_total_budget};
+use loaded::Loaded;
 
 pub const STORAGE_FOLDER: &str = "PluginStorage";
 pub const STORAGE_FILE: &str = "kv.json";
@@ -133,92 +140,10 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn dir_files_bytes(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|text| text.starts_with(TEMP_FILE_PREFIX))
-        {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_file() {
-            total = total.saturating_add(meta.len());
-        } else if meta.file_type().is_dir() {
-            total = total.saturating_add(dir_files_bytes(&path));
-        }
-    }
-    total
-}
-
-fn check_files_budget(
-    files_root: &Path,
-    target: &Path,
-    incoming_bytes: u64,
-    append: bool,
-    limit: u64,
-) -> Result<(), String> {
-    let current = dir_files_bytes(files_root);
-    let existing = if append {
-        0
-    } else {
-        std::fs::symlink_metadata(target)
-            .ok()
-            .filter(|meta| meta.file_type().is_file())
-            .map_or(0, |meta| meta.len())
-    };
-    let next = current
-        .saturating_sub(existing)
-        .saturating_add(incoming_bytes);
-    if next > limit {
-        return Err(format!(
-            "plugin file storage is limited to {} MB per scope",
-            limit / 1024 / 1024
-        ));
-    }
-    Ok(())
-}
-
-fn check_plugin_total_budget(
-    storage_root: &Path,
-    target: &Path,
-    incoming_bytes: u64,
-    append: bool,
-    limit: u64,
-) -> Result<(), String> {
-    let current = dir_files_bytes(storage_root);
-    let existing = if append {
-        0
-    } else {
-        std::fs::symlink_metadata(target)
-            .ok()
-            .filter(|meta| meta.file_type().is_file())
-            .map_or(0, |meta| meta.len())
-    };
-    let next = current
-        .saturating_sub(existing)
-        .saturating_add(incoming_bytes);
-    if next > limit {
-        return Err(format!(
-            "plugin total storage is limited to {} MB",
-            limit / 1024 / 1024
-        ));
-    }
-    Ok(())
-}
-
 pub struct KvStore {
     root: PathBuf,
     path: PathBuf,
-    entries: Mutex<Option<BTreeMap<String, Value>>>,
+    loaded: Mutex<Option<Loaded>>,
     revoked: AtomicBool,
     budget_lock: Arc<Mutex<()>>,
 }
@@ -232,7 +157,7 @@ impl KvStore {
         KvStore {
             root,
             path: dir.join(STORAGE_FILE),
-            entries: Mutex::new(None),
+            loaded: Mutex::new(None),
             revoked: AtomicBool::new(false),
             budget_lock,
         }
@@ -240,22 +165,33 @@ impl KvStore {
 
     pub fn invalidate(&self) {
         self.revoked.store(true, Ordering::Release);
-        *self.entries.lock() = None;
+        *self.loaded.lock() = None;
     }
 
-    fn loaded<R>(&self, use_it: impl FnOnce(&mut BTreeMap<String, Value>) -> R) -> R {
-        let mut entries = self.entries.lock();
-        let entries = entries.get_or_insert_with(|| {
-            crate::plugins::folders::read_regular_capped(&self.path, MAX_STORE_BYTES as u64)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default()
-        });
-        use_it(entries)
+    fn read(&self) -> Result<Loaded, String> {
+        state_files::read_saved_object(&self.path, MAX_STORE_BYTES)
+            .map(Loaded::from)
+            .map_err(|error| {
+                format!(
+                    "this plugin's saved data couldn't be read, so nothing was changed: {error}"
+                )
+            })
     }
 
-    fn save(&self, entries: &BTreeMap<String, Value>) -> Result<(), String> {
-        let bytes = serde_json::to_vec(entries).map_err(|error| error.to_string())?;
+    fn with_loaded<R>(
+        &self,
+        use_it: impl FnOnce(&mut Loaded) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut held = self.loaded.lock();
+        let loaded = match &mut *held {
+            Some(loaded) if !loaded.missing_on_disk => loaded,
+            unread => unread.insert(self.read()?),
+        };
+        use_it(loaded)
+    }
+
+    fn save(&self, loaded: &mut Loaded) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&loaded.entries).map_err(|error| error.to_string())?;
         if bytes.len() > MAX_STORE_BYTES {
             return Err(format!(
                 "plugin storage is limited to {} MB",
@@ -274,35 +210,45 @@ impl KvStore {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             set_private_dir(parent);
         }
+        if loaded.damaged_on_disk {
+            state_files::keep_aside(&self.path).map_err(|error| {
+                format!(
+                    "this plugin's damaged data couldn't be kept, so nothing was changed: {error}"
+                )
+            })?;
+            loaded.damaged_on_disk = false;
+        }
         ardia_fs::durable::replace(
             &self.path,
             &bytes,
             ardia_fs::durable::Options::PLAIN.private(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        loaded.missing_on_disk = false;
+        Ok(())
     }
 
-    pub fn get(&self, key: &str) -> Value {
+    pub fn get(&self, key: &str) -> Result<Value, String> {
         if self.revoked.load(Ordering::Acquire) {
-            return Value::Null;
+            return Ok(Value::Null);
         }
-        self.loaded(|entries| entries.get(key).cloned().unwrap_or(Value::Null))
+        self.with_loaded(|loaded| Ok(loaded.entries.get(key).cloned().unwrap_or(Value::Null)))
     }
 
     pub fn set(&self, key: &str, value: Value) -> Result<(), String> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
             return Err(format!("a storage key is 1 to {MAX_KEY_BYTES} bytes"));
         }
-        self.loaded(|entries| {
+        self.with_loaded(|loaded| {
             if self.revoked.load(Ordering::Acquire) {
                 return Err("profile storage was deleted".into());
             }
-            let previous = entries.insert(key.to_owned(), value);
-            let saved = self.save(entries);
+            let previous = loaded.entries.insert(key.to_owned(), value);
+            let saved = self.save(loaded);
             if saved.is_err() {
                 match previous {
-                    Some(previous) => entries.insert(key.to_owned(), previous),
-                    None => entries.remove(key),
+                    Some(previous) => loaded.entries.insert(key.to_owned(), previous),
+                    None => loaded.entries.remove(key),
                 };
             }
             saved
@@ -310,32 +256,35 @@ impl KvStore {
     }
 
     pub fn delete(&self, key: &str) -> Result<bool, String> {
-        self.loaded(|entries| {
+        self.with_loaded(|loaded| {
             if self.revoked.load(Ordering::Acquire) {
                 return Ok(false);
             }
-            let removed = entries.remove(key).is_some();
-            if removed {
-                self.save(entries)?;
-            }
-            Ok(removed)
+            let Some(previous) = loaded.entries.remove(key) else {
+                return Ok(false);
+            };
+            self.save(loaded).inspect_err(|_| {
+                loaded.entries.insert(key.to_owned(), previous);
+            })?;
+            Ok(true)
         })
     }
 
-    pub fn keys(&self) -> Vec<String> {
+    pub fn keys(&self) -> Result<Vec<String>, String> {
         if self.revoked.load(Ordering::Acquire) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.loaded(|entries| entries.keys().cloned().collect())
+        self.with_loaded(|loaded| Ok(loaded.entries.keys().cloned().collect()))
     }
 
     pub fn clear(&self) -> Result<(), String> {
-        self.loaded(|entries| {
+        self.with_loaded(|loaded| {
             if self.revoked.load(Ordering::Acquire) {
                 return Ok(());
             }
-            entries.clear();
-            self.save(entries)
+            let before = std::mem::take(loaded);
+            self.save(loaded).inspect_err(|_| *loaded = before)?;
+            state_files::remove_kept_aside(&self.path).map_err(|error| error.to_string())
         })
     }
 }
@@ -520,7 +469,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 get_ctx.io(responder, move |ctx| {
                     let key = text_arg(&args, 0, "key")?;
                     let profile = checked_profile_option(ctx, &args, 1)?;
-                    stores.with_store(profile.as_deref(), |store| Ok(store.get(&key)))
+                    stores.with_store(profile.as_deref(), |store| store.get(&key))
                 });
             },
         )
@@ -572,7 +521,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     let profile = checked_profile_option(ctx, &args, 0)?;
                     stores.with_store(profile.as_deref(), |store| {
                         Ok(Value::Array(
-                            store.keys().into_iter().map(Value::String).collect(),
+                            store.keys()?.into_iter().map(Value::String).collect(),
                         ))
                     })
                 });
@@ -790,7 +739,7 @@ mod tests {
     fn values_persist_across_stores_and_bad_keys_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let store = KvStore::new(dir.path());
-        assert_eq!(store.get("missing"), Value::Null);
+        assert_eq!(store.get("missing"), Ok(Value::Null));
         store
             .set("command", serde_json::json!(["mock", "--json"]))
             .unwrap();
@@ -802,12 +751,15 @@ mod tests {
                 .is_err()
         );
         let again = KvStore::new(dir.path());
-        assert_eq!(again.get("command"), serde_json::json!(["mock", "--json"]));
-        assert_eq!(again.keys(), vec!["command".to_owned(), "n".to_owned()]);
+        assert_eq!(
+            again.get("command"),
+            Ok(serde_json::json!(["mock", "--json"]))
+        );
+        assert_eq!(again.keys(), Ok(vec!["command".to_owned(), "n".to_owned()]));
         assert!(again.delete("n").unwrap());
         assert!(!again.delete("n").unwrap());
         again.clear().unwrap();
-        assert!(KvStore::new(dir.path()).keys().is_empty());
+        assert_eq!(KvStore::new(dir.path()).keys(), Ok(Vec::new()));
     }
 
     #[test]
@@ -817,8 +769,167 @@ mod tests {
         store.set("small", Value::Bool(true)).unwrap();
         let huge = Value::String("x".repeat(MAX_STORE_BYTES));
         assert!(store.set("huge", huge).is_err());
-        assert_eq!(store.get("huge"), Value::Null);
-        assert_eq!(KvStore::new(dir.path()).keys(), vec!["small".to_owned()]);
+        assert_eq!(store.get("huge"), Ok(Value::Null));
+        assert_eq!(
+            KvStore::new(dir.path()).keys(),
+            Ok(vec!["small".to_owned()])
+        );
+    }
+
+    fn copies(dir: &Path) -> Vec<Vec<u8>> {
+        state_files::kept_aside(&dir.join(STORAGE_FILE))
+            .iter()
+            .map(|copy| std::fs::read(copy).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_damaged_or_truncated_file_is_kept_aside_before_the_first_write_replaces_it() {
+        for damage in [&br#"{"note": "keep"#[..], b"\xff\x00garbage", b"[1,2]", b""] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(STORAGE_FILE);
+            std::fs::write(&file, damage).unwrap();
+            let store = KvStore::new(dir.path());
+            assert_eq!(store.get("note"), Ok(Value::Null));
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                damage,
+                "a read changes nothing"
+            );
+            store.set("a", json!(1)).unwrap();
+            store.set("b", json!(2)).unwrap();
+            assert_eq!(copies(dir.path()), [damage.to_vec()], "one copy, made once");
+            assert_eq!(
+                KvStore::new(dir.path()).keys(),
+                Ok(vec!["a".to_owned(), "b".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_file_starts_empty_and_leaves_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KvStore::new(dir.path());
+        assert_eq!(store.keys(), Ok(Vec::new()));
+        store.set("a", json!(1)).unwrap();
+        assert!(copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_read_error_refuses_writes_and_a_later_good_read_finds_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        KvStore::new(dir.path()).set("note", json!("keep")).unwrap();
+        let file = dir.path().join(STORAGE_FILE);
+        let away = dir.path().join("away");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let store = KvStore::new(dir.path());
+        assert!(store.get("note").is_err());
+        assert!(store.keys().is_err());
+        assert!(store.delete("note").is_err());
+        assert!(store.clear().is_err());
+        let refused = store.set("other", json!(1)).unwrap_err();
+        assert!(refused.contains("nothing was changed"), "{refused}");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        assert_eq!(store.get("note"), Ok(json!("keep")));
+        store.set("other", json!(1)).unwrap();
+        assert_eq!(
+            KvStore::new(dir.path()).keys(),
+            Ok(vec!["note".to_owned(), "other".to_owned()])
+        );
+        assert!(copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn data_that_comes_back_after_a_read_found_nothing_is_never_overwritten() {
+        for a_file_in_its_place in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let (folder, away) = (data.path().join("plugin"), data.path().join("away"));
+            KvStore::new(&folder).set("note", json!("keep")).unwrap();
+            std::fs::rename(&folder, &away).unwrap();
+            if a_file_in_its_place {
+                std::fs::write(&folder, "").unwrap();
+            }
+            let store = KvStore::new(&folder);
+            assert_eq!(store.get("note"), Ok(Value::Null));
+            if a_file_in_its_place {
+                std::fs::remove_file(&folder).unwrap();
+            }
+            std::fs::rename(&away, &folder).unwrap();
+            store.set("other", json!(1)).unwrap();
+            assert_eq!(
+                KvStore::new(&folder).keys(),
+                Ok(vec!["note".to_owned(), "other".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn a_delete_that_fails_keeps_the_entry_for_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KvStore::new(dir.path());
+        store.set("note", json!("keep")).unwrap();
+        let refused = ardia_fs::durable::refuse_writes_to(&dir.path().join(STORAGE_FILE));
+        assert!(store.delete("note").is_err());
+        drop(refused);
+        assert_eq!(store.get("note"), Ok(json!("keep")));
+        store.set("other", json!(1)).unwrap();
+        assert_eq!(
+            KvStore::new(dir.path()).keys(),
+            Ok(vec!["note".to_owned(), "other".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_clear_that_fails_still_keeps_the_damaged_file_before_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(STORAGE_FILE);
+        std::fs::write(&file, "{\"secret").unwrap();
+        let store = KvStore::new(dir.path());
+        let refused = ardia_fs::durable::refuse_writes_to(&file);
+        assert!(store.clear().is_err());
+        drop(refused);
+        store.set("a", json!(1)).unwrap();
+        assert_eq!(copies(dir.path()), [b"{\"secret".to_vec()]);
+    }
+
+    #[test]
+    fn clearing_storage_or_deleting_the_profile_removes_the_damaged_copies() {
+        let data = tempfile::tempdir().unwrap();
+        let base = storage_dir(data.path(), "alpha");
+        let work = base.join(PROFILES_FOLDER).join("work");
+        for scope in [&base, &work] {
+            std::fs::create_dir_all(scope).unwrap();
+            std::fs::write(scope.join(STORAGE_FILE), "{\"secret").unwrap();
+            KvStore::new(scope).set("a", json!(1)).unwrap();
+            assert_eq!(copies(scope).len(), 1);
+        }
+        KvStore::new(&base).clear().unwrap();
+        assert!(copies(&base).is_empty());
+        std::fs::write(base.join(STORAGE_FILE), "{\"secret").unwrap();
+        KvStore::new(&base).clear().unwrap();
+        assert!(copies(&base).is_empty(), "clearing never makes a copy");
+        assert_eq!(wipe_profile_storage(data.path(), "work"), (1, true));
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn damaged_copies_never_use_up_the_plugins_storage_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join(PROFILES_FOLDER).join("work");
+        for scope in [dir.path(), work.as_path()] {
+            std::fs::create_dir_all(scope).unwrap();
+            std::fs::write(scope.join(STORAGE_FILE), vec![b'x'; 600]).unwrap();
+            state_files::keep_aside(&scope.join(STORAGE_FILE)).unwrap();
+            std::fs::remove_file(scope.join(STORAGE_FILE)).unwrap();
+        }
+        let target = dir.path().join(STORAGE_FILE);
+        assert!(check_plugin_total_budget(dir.path(), &target, 1024, false, 1024).is_ok());
+        let named_alike = dir.path().join(FILES_FOLDER).join("kv-unreadable-1-1.json");
+        std::fs::create_dir_all(named_alike.parent().unwrap()).unwrap();
+        std::fs::write(named_alike, vec![b'x'; 600]).unwrap();
+        assert!(check_plugin_total_budget(dir.path(), &target, 1024, false, 1024).is_err());
     }
 
     #[test]
@@ -850,9 +961,9 @@ mod tests {
         let stores = ScopedStores::with_gate(dir.path().to_path_buf(), Arc::clone(&gate));
         let store = stores.store(Some("work")).unwrap();
         store.set("secret", json!("value")).unwrap();
-        assert_eq!(store.get("secret"), json!("value"));
+        assert_eq!(store.get("secret"), Ok(json!("value")));
         stores.drop_profile("work");
-        assert_eq!(store.get("secret"), Value::Null);
+        assert_eq!(store.get("secret"), Ok(Value::Null));
         assert!(store.set("resurrect", json!("nope")).is_err());
         assert!(stores.store(Some("work")).is_err());
         assert!(stores.with_profile_lock(Some("work"), || Ok(())).is_err());

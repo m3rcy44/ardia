@@ -206,6 +206,7 @@ enum Msg {
     Local {
         day: String,
         line: String,
+        after_clears: u64,
     },
     SaveChoice,
     PeriodChanged,
@@ -220,7 +221,6 @@ enum Msg {
     WorkAdded,
     State(SyncSender<DevState>),
     LocalReading(SyncSender<(LocalReading, u64)>),
-    ClearLocal(SyncSender<()>),
     Shutdown(SyncSender<bool>),
 }
 
@@ -237,6 +237,7 @@ pub struct Client {
     upcoming_id: Mutex<Option<String>>,
     tx: SyncSender<Msg>,
     added: Mutex<Added>,
+    clears: Mutex<deferred::Clears>,
     send: SendRule,
     poster: Option<Arc<dyn Poster>>,
     continuing: bool,
@@ -323,6 +324,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         upcoming_id: Mutex::new(None),
         tx,
         added: Mutex::default(),
+        clears: Mutex::default(),
         send,
         poster: config.poster,
         continuing: config.continuing,
@@ -860,10 +862,7 @@ impl Client {
         if delivery.local
             && let Some(line) = crate::local::event_line(&record, at, sharing)
         {
-            self.deliver(Msg::Local {
-                day: utc_day(at),
-                line,
-            });
+            self.deliver_local(utc_day(at), line);
         }
         if !sharing {
             self.dropped_while_off.fetch_add(1, Ordering::Relaxed);
@@ -909,10 +908,7 @@ impl Client {
         );
         line.insert("message".into(), json!(message));
         line.insert("attributes".into(), Value::Object(with_session.clone()));
-        self.deliver(Msg::Local {
-            day: utc_day(at),
-            line: Value::Object(line).to_string(),
-        });
+        self.deliver_local(utc_day(at), Value::Object(line).to_string());
         if !sharing {
             return;
         }
@@ -946,8 +942,11 @@ impl Client {
         self.wake();
     }
 
-    fn wake(&self) {
-        let _ = self.tx.try_send(Msg::WorkAdded);
+    fn wake(&self) -> bool {
+        !matches!(
+            self.tx.try_send(Msg::WorkAdded),
+            Err(TrySendError::Disconnected(_))
+        )
     }
 
     pub fn every(
@@ -1478,6 +1477,7 @@ impl Worker {
     }
 
     fn take_added(&mut self) {
+        self.carry_out_clears();
         let added = std::mem::take(&mut *self.client.added.lock());
         self.timers.extend(added.timers);
         for delay in added.schedules {
@@ -1580,7 +1580,11 @@ impl Worker {
                 self.schedule_persist(false);
                 self.schedule_flush(FLUSH_DELAY);
             }
-            Msg::Local { day, line } => self.local.record(day, line),
+            Msg::Local {
+                day,
+                line,
+                after_clears,
+            } => self.record_local(day, line, after_clears),
             Msg::SaveChoice => {
                 self.client.write_saved();
             }
@@ -1616,11 +1620,8 @@ impl Worker {
                 let queue_bytes = self.queue_bytes();
                 let _ = answer.send((self.local.take_reading(now_ms()), queue_bytes));
             }
-            Msg::ClearLocal(ack) => {
-                self.local.clear();
-                let _ = ack.send(());
-            }
             Msg::Shutdown(ack) => {
+                self.carry_out_clears();
                 self.notify_flush_waiters();
                 let persisted = self.persist();
                 let saved = self.client.write_saved();
@@ -1997,13 +1998,16 @@ pub(crate) mod tests {
             ._messages
             .try_iter()
             .filter(|msg| !matches!(msg, Msg::SaveChoice));
-        let Some(Msg::ClearLocal(ack)) = messages.next() else {
-            panic!("missing clear")
-        };
-        assert!(matches!(messages.next(), Some(Msg::Local { .. })));
+        assert!(matches!(messages.next(), Some(Msg::WorkAdded)));
+        assert!(matches!(
+            messages.next(),
+            Some(Msg::Local {
+                after_clears: 1,
+                ..
+            })
+        ));
         assert!(matches!(messages.next(), Some(Msg::Event { .. })));
-        ack.send(()).unwrap();
-        assert!(done.try_recv().is_ok());
+        assert!(done.try_recv().is_err(), "nothing cleared the log yet");
     }
 
     fn watch_harness(started: i64, until: i64) -> Harness {
@@ -2095,6 +2099,7 @@ pub(crate) mod tests {
         h.worker.handle(Msg::Local {
             day: utc_day(now_ms()),
             line: "{}".to_owned(),
+            after_clears: 0,
         });
         let normal = h.worker.local.due().unwrap();
         h.worker.handle(Msg::Event {
@@ -2479,6 +2484,75 @@ pub(crate) mod tests {
         client.shutdown_within(Duration::from_secs(60));
         running.join().unwrap();
         assert!(fired, "nothing woke the sleeping worker");
+    }
+
+    fn clear_behind_a_full_queue(h: &Harness) -> Receiver<()> {
+        while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
+        let client = h.client.clone();
+        let (done, finished) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let _ = done.send(client.enqueue_local_clear());
+        });
+        let returned = finished.recv_timeout(Duration::from_secs(60));
+        while h._messages.try_recv().is_ok() {}
+        let _ = caller.join();
+        returned
+            .expect("the caller waited for a full queue")
+            .expect("the worker is still there")
+    }
+
+    fn local_lines(h: &mut Harness) -> Vec<String> {
+        assert!(h.worker.local.flush());
+        let folder = h.client.dir.join("Telemetry").join("local");
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        files
+            .flat_map(|file| {
+                let text = std::fs::read_to_string(file.path()).unwrap();
+                text.lines().map(str::to_owned).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn local_line(h: &Harness, line: &str) -> Msg {
+        Msg::Local {
+            day: utc_day(now_ms()),
+            line: line.into(),
+            after_clears: h.client.local_clears(),
+        }
+    }
+
+    #[test]
+    fn a_clear_behind_a_full_queue_drops_what_came_before_it_and_keeps_what_came_after() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        h.worker.handle(local_line(&h, "saved before"));
+        assert_eq!(local_lines(&mut h), ["saved before"]);
+        let still_queued = local_line(&h, "queued before");
+        let cleared = clear_behind_a_full_queue(&h);
+        let after = local_line(&h, "after");
+        assert!(cleared.try_recv().is_err());
+        h.worker.handle(after);
+        assert!(cleared.try_recv().is_ok());
+        h.worker.handle(still_queued);
+        assert_eq!(local_lines(&mut h), ["after"]);
+    }
+
+    #[test]
+    fn a_stop_carries_out_a_clear_that_never_reached_the_queue_and_keeps_what_came_after() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let newer_lines: [&[&str]; 2] = [&[], &["after"]];
+        for newer in newer_lines {
+            let mut h = harness(false);
+            h.worker.handle(local_line(&h, "before"));
+            assert_eq!(local_lines(&mut h), ["before"]);
+            let _cleared = clear_behind_a_full_queue(&h);
+            for line in newer {
+                h.worker.handle(local_line(&h, line));
+            }
+            let (ack, _stopped) = mpsc::sync_channel(1);
+            assert!(!h.worker.handle(Msg::Shutdown(ack)));
+            assert_eq!(local_lines(&mut h), newer);
+        }
     }
 
     #[test]

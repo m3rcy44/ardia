@@ -13,6 +13,7 @@ use crate::{AppCoordinator, CoordinatorConfig, telemetry_events, webui_pages};
 
 #[gpui::test]
 fn the_active_settings_window_pane_reaches_native_crash_context(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let started = crate::telemetry::test_client::start_isolated(true);
     let _counting = ardia_telemetry::counts::counting_scope(ardia_telemetry::consent_now());
     let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(

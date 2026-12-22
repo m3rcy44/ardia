@@ -23,6 +23,62 @@ fn the_config_folder_follows_an_absolute_xdg_config_home_and_falls_back_to_home(
 }
 
 #[test]
+fn the_command_lines_linux_folder_sits_inside_the_config_folder_or_its_override() {
+    let config = Path::new("/home/someone/.config/ardia");
+    for home in [None, Some(""), Some("relative")] {
+        let home = home.map(std::ffi::OsStr::new);
+        assert_eq!(nested_config_dir(config, home), config.join("config"));
+    }
+    let moved = std::ffi::OsStr::new("/elsewhere");
+    assert_eq!(
+        nested_config_dir(config, Some(moved)),
+        Path::new("/elsewhere/ardia/config")
+    );
+    let data = Path::new("/scratch/data");
+    assert_eq!(
+        command_line_config_dir(&data.join("config"), Some(data)),
+        None
+    );
+}
+
+#[test]
+fn a_file_is_taken_from_the_first_folder_that_has_it_and_the_others_are_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = ["own", "nested", "home"].map(|name| root.path().join(name));
+    for folder in &folders {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let look = || {
+        first_present("hooks.json", folders.iter().chain(&folders).cloned())
+            .map(|found| (found.path, found.ignored))
+    };
+    assert_eq!(look(), None);
+    for (at, folder) in folders.iter().enumerate().rev() {
+        std::fs::write(folder.join("hooks.json"), "{}").unwrap();
+        assert_eq!(
+            look(),
+            Some((folder.join("hooks.json"), folders.len() - 1 - at))
+        );
+    }
+}
+
+#[test]
+fn only_a_file_that_is_surely_missing_gives_way_to_the_next_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let [endless, file, next] = ["endless", "file", "next"].map(|name| root.path().join(name));
+    std::os::unix::fs::symlink(&endless, &endless).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir(&next).unwrap();
+    std::fs::write(next.join("hooks.json"), "{}").unwrap();
+    let chosen = |first: &Path| {
+        first_present("hooks.json", [first.to_owned(), next.clone()].into_iter())
+            .map(|found| found.path)
+    };
+    assert_eq!(chosen(&file), Some(next.join("hooks.json")));
+    assert_eq!(chosen(&endless), Some(endless.join("hooks.json")));
+}
+
+#[test]
 fn the_account_home_comes_from_the_system_when_home_is_unset() {
     let home = account_home().expect("the test account has a home folder");
     assert!(home.is_absolute());

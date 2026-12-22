@@ -67,7 +67,7 @@ impl AppCoordinator {
         );
         let me = self.weak();
         self.spawn(async move {
-            let data_cleared = cleared.await.unwrap_or(false);
+            let data_cleared = matches!(cleared.await, Ok(Ok(())));
             let icons_cleared = Self::unlisted_icons_cleared(me).await;
             let _ = answer.send(data_cleared && icons_cleared);
         });

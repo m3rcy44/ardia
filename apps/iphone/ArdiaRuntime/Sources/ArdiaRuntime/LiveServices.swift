@@ -35,12 +35,14 @@ public final class LiveServices {
   private let web: WebSession
   private let offersDefaultBrowser: Bool
   private var started = false
+  private var unlistedIconsWatch: Task<Void, Never>?
   private var widgetWrite: Task<Void, Never>?
   private var widgetSnapshot: SystemSnapshot?
   private var reloadsAllWidgets = false
   private var recentTabsWatch: Task<Void, Never>?
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
+  private var tabsInUseWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -51,7 +53,7 @@ public final class LiveServices {
     self.web = web
     self.offersDefaultBrowser = offersDefaultBrowser
     let sync = SyncCoordinator(runtime: runtime, paths: paths, deviceName: deviceName)
-    let deckSource = LiveDeckSource(runtime: runtime, model: model)
+    let deckSource = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [weak web] in web?.tabIDsInUse ?? [] })
     let currentSpace: () -> String? = { [weak deckSource] in deckSource?.snapshot.currentSpaceId }
     let vault = LiveLoginVault(sync: sync, currentSpace: currentSpace)
     self.sync = sync
@@ -153,6 +155,7 @@ public final class LiveServices {
     watchPrivateBrowsingEnd()
     watchRecentTabs()
     watchChosenLook()
+    watchTabsInUse()
     web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
@@ -177,6 +180,7 @@ public final class LiveServices {
     sync.onViewChanged = { [weak self] view in
       self?.writeWidgets(view)
       if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
+      self?.watchUnlistedIcons()
     }
     sync.onReceivedTabs = { [weak model, weak notifications] notices in
       model?.refreshTabs()
@@ -192,7 +196,19 @@ public final class LiveServices {
         model.send(.beginOnboarding)
       }
       await sync.start()
+      watchUnlistedIcons()
       SyncBackground.schedule()
+    }
+  }
+
+  private func watchUnlistedIcons() {
+    guard unlistedIconsWatch == nil else { return }
+    unlistedIconsWatch = Task { [runtime, sync] in
+      for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
+        await FaviconLoader.shared.dropUnlisted {
+          try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: []).sites
+        }
+      }
     }
   }
 
@@ -206,6 +222,17 @@ public final class LiveServices {
         notifications.dismissPrivatePreview()
         web.sync(with: model.tabs)
         nightShade.endPrivateBrowsing()
+      }
+    }
+  }
+
+  private func watchTabsInUse() {
+    let web = web
+    tabsInUseWatch = Task { [weak self] in
+      var known = web.tabIDsInUse
+      for await inUse in Observations({ web.tabIDsInUse }) where inUse != known {
+        known = inUse
+        if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
       }
     }
   }

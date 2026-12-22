@@ -18,8 +18,13 @@ use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
 use crate::net::{NetError, Transport};
 use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 
+mod blocks;
 mod settings;
 
+pub use blocks::{
+    blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
+};
+use blocks::{launch_failure, note_block};
 #[cfg(test)]
 pub(crate) use settings::unreadable;
 pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
@@ -187,6 +192,7 @@ pub enum Failure {
     Download(String),
     Checksum,
     Launch(String),
+    Blocked(i32),
 }
 
 impl Failure {
@@ -205,6 +211,7 @@ impl Failure {
                 "the installer isn't a single plain file of the signed size and SHA-256".to_owned()
             }
             Failure::Launch(problem) => format!("the installer didn't start ({problem})"),
+            Failure::Blocked(code) => format!("Windows blocked the installer (error {code})"),
         }
     }
 }
@@ -538,7 +545,7 @@ impl Held {
         let started = spawn_installer(&self.run_path);
         drop(self.file);
         drop(self.folder);
-        started.map_err(|error| Failure::Launch(error.to_string()))
+        started.map_err(|error| launch_failure(&error))
     }
 }
 
@@ -564,6 +571,7 @@ pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
 
 pub fn start_held(held: Held) -> Result<(), Failure> {
     let build = held.ready().offer.build;
+    let installer = held.ready().path.clone();
     let started = held.run();
     match &started {
         Ok(()) => {
@@ -577,6 +585,7 @@ pub fn start_held(held: Held) -> Result<(), Failure> {
                 failure.describe()
             );
             crate::updater::remember_install_failure(build);
+            note_block(&installer, failure);
         }
     }
     started
@@ -610,37 +619,6 @@ pub fn install_at_quit(
 
 pub fn reopens_after(install: QuitInstall, session_ending: impl FnOnce() -> bool) -> bool {
     install == QuitInstall::Refused && !session_ending()
-}
-
-pub fn reopen_after_refused_install(
-    app: &crate::coordinator::AppCoordinator,
-    install: QuitInstall,
-    session_ending: impl FnOnce() -> bool,
-) {
-    if !reopens_after(install, session_ending) {
-        return;
-    }
-    let target = crate::relaunch::RelaunchTarget::current(app.config());
-    match target
-        .ok_or_else(|| std::io::Error::other("no safe restart target"))
-        .and_then(|target| target.start())
-    {
-        Ok(()) => {
-            ardia_telemetry::counts::count("windows_update_refused_reopens");
-            log::info!(
-                "[updater] Ardia reopens once it has quit, since the installer didn't start"
-            );
-        }
-        Err(problem) => {
-            ardia_telemetry::counts::count("windows_update_refused_reopen_failures");
-            log::warn!("[updater] Ardia won't reopen after the installer didn't start: {problem}");
-        }
-    }
-}
-
-pub fn install_failure_notice() -> String {
-    "Ardia couldn't start the update installer, so it didn't update. Choose Update to try again."
-        .to_owned()
 }
 
 #[cfg(windows)]
@@ -871,7 +849,7 @@ pub(crate) fn read_current_install() -> Option<Install> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::net::Reply;
     use crate::net::stub::StubTransport;
@@ -904,7 +882,7 @@ mod tests {
         }
     }
 
-    fn installed(build: u64) -> Install {
+    pub(crate) fn installed(build: u64) -> Install {
         installed_at("0.2.51-nightly.3", build)
     }
 

@@ -463,5 +463,9 @@ pub mod updater {
 pub(crate) mod sync_folder_watch;
 
 #[cfg(test)]
+#[path = "../config_theme/macos_tests.rs"]
+mod config_theme_tests;
+
+#[cfg(test)]
 #[path = "../shared_folders/bindings/round_tests/macos.rs"]
 mod shared_folder_tests;

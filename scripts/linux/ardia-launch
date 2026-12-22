@@ -270,6 +270,18 @@ app_crash_folder() {
   fi
 }
 
+keep_page_memory_out_of_core_dumps() {
+  local settings=/proc/self/coredump_filter kernel_default=0x33 file_headers=0x10 was
+  unset ARDIA_MAIN_CORE_DUMP_FILTER
+  [[ "${ARDIA_CORE_DUMPS:-}" != full && -r "$settings" ]] || return 0
+  read -r was < "$settings" || return 0
+  [[ "$was" =~ ^[0123456789abcdef]{1,8}$ ]] || return 0
+  (( (16#$was & ~kernel_default) == 0 )) || return 0
+  if printf '0x%x' $(( 16#$was & file_headers )) 2>/dev/null > "$settings"; then
+    export ARDIA_MAIN_CORE_DUMP_FILTER=$was
+  fi
+}
+
 if [[ -f "$here/libardia_app.so" ]] && earlier=$(earlier_linux_profile "$@"); then
   set -- "--user-data-dir=$earlier" "$@"
 fi
@@ -277,6 +289,7 @@ fi
 if [[ -f "$here/libardia_app.so" ]]; then
   if crash_folder=$(app_crash_folder "$@"); then
     export BREAKPAD_DUMP_LOCATION="$crash_folder/Ardia Crash Reports"
+    keep_page_memory_out_of_core_dumps
   else
     export BREAKPAD_DUMP_LOCATION="$(chromium_folder "$@")/Crash Reports"
   fi

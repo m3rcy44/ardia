@@ -35,7 +35,7 @@ pub(crate) fn unstarted_app_with(
     (app, mock)
 }
 
-fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+pub(crate) fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let (app, mock) = unstarted_app("unit");
     app.start();
     app.pump();

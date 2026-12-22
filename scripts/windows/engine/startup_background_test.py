@@ -21,6 +21,7 @@ FIXTURE = r"""
 
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/win/main.h"
+#include "ardia/win/start_failure.h"
 
 namespace base {
 class CommandLine {
@@ -87,7 +88,11 @@ constexpr int MB_TOPMOST = 8;
 constexpr int MB_ICONINFORMATION = 16;
 
 int dialogs = 0;
-void MessageBoxW(void*, const wchar_t*, const wchar_t*, int) { ++dialogs; }
+std::wstring shown;
+void MessageBoxW(void*, const wchar_t* text, const wchar_t*, int) {
+  ++dialogs;
+  shown = text;
+}
 
 #define LOG(level) std::clog
 
@@ -124,8 +129,11 @@ int main() {
       normalize(command_line);
       assert(command_line->HasSwitch(ardiacore::kBackgroundSwitch) == background);
       dialogs = 0;
-      ShowStartFailureAndQuit(L"failure");
+      shown.clear();
+      ShowStartFailureAndQuit(L"failure", L"advice");
       assert(dialogs == (background ? 0 : 1));
+      assert((shown.find(L"failure") != std::wstring::npos) == !background);
+      assert((shown.find(L"advice") != std::wstring::npos) == !background);
       dialogs = 0;
       RefuseMissingBundle();
       assert(dialogs == (background ? 0 : 1));

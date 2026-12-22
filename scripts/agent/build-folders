@@ -12,7 +12,8 @@
 // (scripts/lib/unique-blocks.py reads each file's private size, clone family and hard links).
 //
 // --prune    deletes the rustc debug objects (*.rcgu.o) of earlier builds that no artifact beside them names. On macOS
-//            each rebuild of a crate leaves its whole previous set behind. It takes cargo's own lock files in the folder,
+//            each rebuild of a crate leaves its whole previous set behind. Also deletes incremental caches (<profile>/incremental/*)
+//            nothing has used for 6 h; a build that wants one makes it again. It takes cargo's own lock files in the folder,
 //            looks for open files while holding them, and only then deletes. Exits 75 and deletes nothing while the
 //            target is in use, and 64 for a folder that isn't a cargo target.
 // --reclaim  deletes the folders our own tools marked as disposable once nothing has used them for --idle-hours
@@ -26,7 +27,7 @@
 //            off, and --install-launchd keeps the setting.
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneIncremental, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
 import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 
 const self = fileURLToPath(import.meta.url);
@@ -88,8 +89,9 @@ function runCli(argv) {
   if (command === "prune") {
     if (isEmptyOrMissing(target)) return 0;
     if (!isCargoTarget(target)) return usage(`${target} isn't a cargo target`);
-    const pruned = withIdleTarget(target, (dir) => pruneStaleObjects(dir));
-    if (pruned.files) console.error(`build-folders: ${describePrune(pruned, target)}`);
+    const { objects, incremental } = withIdleTarget(target, (dir) => ({ objects: pruneStaleObjects(dir), incremental: pruneIncremental(dir) }));
+    if (objects.files) console.error(`build-folders: ${describePrune(objects, target)}`);
+    if (incremental.folders) console.error(`build-folders: removed ${incremental.folders} folder(s) of incremental cache unused for ${DEFAULT_IDLE_HOURS} h from ${target}${incremental.unique === null ? "" : `, ${formatGiB(incremental.unique)} of it in no other folder`}`);
     return 0;
   }
   if (command === "reclaim") {

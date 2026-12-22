@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareBuilds, comparisonSql, formatComparison, previousNightly } from "./release-baseline.mjs";
-import { buildQueries, parseTelemetrySqlOutput, runCli } from "./release-health.mjs";
+import { crashedVersionSql } from "../symbols/build-versions.mjs";
+import { buildQueries, parseTelemetrySqlOutput, publishedBuilds, runCli } from "./release-health.mjs";
 
 const NOW = "0.2.53-nightly.4";
 const WAS = "0.2.53-nightly.3";
 const row = (build, os, people, froze, crashed, seconds = 36000) => [build, os, String(people), String(froze), String(crashed), String(seconds)];
 const compare = (...rows) => compareBuilds(rows, { version: NOW, against: WAS });
 
-async function cli(argv, answers) {
+async function cli(argv, answers, resolver) {
   const [asked, out, err] = [[], [], []];
   const exitCode = await runCli(argv, {
+    resolver,
     runner: async ([sql]) => {
       asked.push(sql);
       return [answers.shift()];
@@ -115,4 +117,31 @@ test("--against sets the verdict and exit code, and never mixes with the fixed l
 test("a damaged answer is an error, never a healthy build", async () => {
   assert.equal((await cli(["--version", NOW, "--against", WAS], [[row(NOW, "macOS", "x", 1, 0)]])).exitCode, 2);
   assert.equal((await cli(["--version", NOW, "--against", WAS], [[row("0.1.0", "macOS", 30, 1, 0)]])).exitCode, 2);
+});
+
+test("a Mac crash counts under the version its build ID was published with, in every count", async () => {
+  const uuid = "11111111-1111-1111-1111-111111111111";
+  const builds = new Map([[uuid, WAS]]);
+  const label = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', properties['$app_version'])";
+  const ran = crashedVersionSql(label, builds);
+  assert.ok(ran.includes(uuid) && ran !== label);
+  assert.ok(comparisonSql(NOW, WAS, 24, "1", builds).includes(`if(event = '$exception', ${ran}, `));
+  const [, totals, top] = buildQueries({ version: NOW, sinceHours: 24, builds });
+  for (const sql of [totals, top]) assert.ok(sql.includes(`${ran} = '${NOW}'`));
+  const healthy = [[row(NOW, "macOS", 300, 100, 0), row(WAS, "macOS", 300, 100, 0)]];
+  const checked = await cli(["--version", NOW, "--against", WAS], [...healthy], async () => builds);
+  assert.ok(checked.asked[0].includes(uuid));
+  assert.doesNotMatch(checked.stdout, /No published build IDs/);
+  assert.match((await cli(["--version", NOW, "--against", WAS], [...healthy], async () => new Map())).stdout, /No published build IDs were read/);
+});
+
+test("build IDs are looked up for every version people ran, and a failed list is an error", async () => {
+  const asked = [];
+  const read = async (options) => asked.push(options) && new Map();
+  await publishedBuilds({ runner: async () => [[[NOW], [WAS]]], read });
+  assert.deepEqual(asked[0].versions, [NOW, WAS]);
+  assert.match(asked[0].cache, /dist\/frame-symbols$/);
+  const failed = await cli(["--version", NOW, "--against", WAS], [], async () => publishedBuilds({ runner: async () => { throw new Error("no answer"); }, read }));
+  assert.equal(failed.exitCode, 2);
+  assert.match(failed.stderr, /no answer/);
 });

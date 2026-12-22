@@ -459,6 +459,7 @@ val mobileCore = project(":ardia-mobile")
 
 tasks.withType<Test>().configureEach {
     systemProperty("jna.library.path", mobileCore.projectDir.resolve("core/host").path)
+    jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED")
     dependsOn(mobileCore.tasks.matching { it.name == "buildArdiaHostCore" })
 }
 

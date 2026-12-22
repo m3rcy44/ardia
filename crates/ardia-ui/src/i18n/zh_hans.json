@@ -67,6 +67,7 @@
  "Switching tabs…": "切换标签页…",
  "Tab containers aren’t available on this system yet.": "此系统暂不支持标签页容器。",
  "These sites stay awake and don’t trigger busy tab warnings.": "这些网站不会休眠，也不会触发标签页繁忙警告。",
+ "This Profile will be removed from Ardia, and the data of its containers will be deleted. The rest of its browsing data stays on this computer. This action cannot be undone.": "此个人资料将从 Ardia 中移除，其容器的数据将被删除。其余浏览数据会保留在这台电脑上。此操作无法撤销。",
  "This Profile will be removed from Ardia, but its browsing data stays on this computer. This action cannot be undone.": "此个人资料将从 Ardia 中移除，但其浏览数据会保留在这台电脑上。此操作无法撤销。",
  "This card will no longer be offered at checkout.": "结账时将不再提供这张卡。",
  "This removes all custom keyboard and mouse shortcuts ({count}), including hidden ones.": "将移除全部 {count} 项自定义键盘和鼠标快捷键，包括当前隐藏的快捷键。",
@@ -2186,6 +2187,7 @@
  "The first rule that matches a link decides where it opens. Drag to reorder.": "链接将在首条匹配规则指定的位置打开。拖移以重新排序。",
  "The first space goes into your selected profile and the others become new profiles. If Personal is your only profile and you haven't changed it, it takes the first space's name, emoji and color instead.": "第一个空间会并入选中的个人资料，其余空间会分别创建为新的个人资料。如果你只有一个未修改的“个人”资料，它会采用第一个空间的名称、表情符号和颜色。",
  "The group these links join.": "这些链接会加入的标签页组。",
+ "The name can't contain a card number.": "姓名中不能包含卡号。",
  "The old page stays up until the other engine draws it, up to 3 seconds.": "在另一引擎绘制出网页前保留旧画面，最多保留 3 秒。",
  "The recording couldn't be saved.": "无法保存录制内容。",
  "The room between the page and the window. Change it any time in Settings › Appearance.": "调整网页与窗口之间的留白。随时在“设置 › 外观”中更改。",
@@ -2519,5 +2521,10 @@
  "Removes it and the access you gave it. Its data stays.": "移除它以及你授予它的访问权限。其数据会保留。",
  "It's deleted from Ardia's plugins folder along with the access you gave it. Its data stays.": "它将从 Ardia 的插件文件夹中删除，你授予它的访问权限也会一并移除。其数据会保留。",
  "Needs attention": "需要处理",
- "No special access: it only keeps its own data": "无特殊访问权限：它只保存自己的数据"
+ "No special access: it only keeps its own data": "无特殊访问权限：它只保存自己的数据",
+ "Windows blocked this update because Ardia isn't signed yet (error {code}). Your current version still works, and trying again won't help while the block is on. See ardia.dev/docs/windows-blocked": "Windows 阻止了此更新，因为 Ardia 尚未签名（错误 {code}）。当前版本仍可使用；只要该阻止仍然生效，重试就不会有帮助。请参阅 ardia.dev/docs/windows-blocked",
+ "Windows couldn't check this update, so it blocked it (error {code}). Your current version still works. Check your connection and update again later.": "Windows 无法检查此更新，因此将其阻止（错误 {code}）。当前版本仍可使用。请检查网络连接，稍后再更新。",
+ "Windows blocked this update because of its reputation (error {code}). Your current version still works. The details are in Windows Security > Protection history.": "Windows 因信誉问题阻止了此更新（错误 {code}）。当前版本仍可使用。详情请见“Windows 安全中心 > 保护历史记录”。",
+ "Ardia couldn't unpack this update, so nothing was changed. Your current version still works. Free some disk space, then update again.": "Ardia 无法解压此更新，因此未做任何更改。当前版本仍可使用。请释放一些磁盘空间，然后重新更新。",
+ "A policy on this PC blocked this update (error {code}). Your current version still works. On a work or school PC, ask your administrator.": "此电脑上的策略阻止了此更新（错误 {code}）。当前版本仍可使用。如果是工作或学校电脑，请联系管理员。"
 }

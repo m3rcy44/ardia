@@ -17,6 +17,7 @@
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_console_allowance.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -123,8 +124,11 @@ class ConsoleRing : public content::WebContentsObserver,
         log_level != blink::mojom::ConsoleMessageLevel::kError) {
       return;
     }
+    if (!allowance_.Take(base::TimeTicks::Now())) {
+      return;
+    }
+    NoteLeftOut();
     ConsoleEntry entry;
-    entry.seq = ++last_seq_;
     entry.error = log_level == blink::mojom::ConsoleMessageLevel::kError;
     entry.text = Truncated(message, kMaxText);
     entry.exception = entry.error && entry.text.starts_with(kUncaught);
@@ -143,13 +147,21 @@ class ConsoleRing : public content::WebContentsObserver,
       entry.frame_url = ClipConsolePolicyUrl(source_frame->GetLastCommittedURL());
     }
     entry.line = std::max(0, static_cast<int>(line_no));
-    entry.time = base::Time::Now().InMillisecondsFSinceUnixEpoch();
-    entries_.push_back(std::move(entry));
-    ++Counts().captured;
-    if (entries_.size() > kConsoleRingSize) {
-      entries_.pop_front();
-      ++Counts().evicted;
+    Keep(std::move(entry));
+  }
+
+  void NoteLeftOut() {
+    const uint64_t left_out = allowance_.TakeLeftOut();
+    if (left_out == 0) {
+      return;
     }
+    const GURL& page_url = web_contents()->GetLastCommittedURL();
+    ConsoleEntry entry;
+    entry.main_frame = true;
+    entry.plugin_restricted =
+        page_url.SchemeIsFile() || CliPluginRefusedUrl(page_url);
+    entry.text = LeftOutConsoleText(left_out);
+    Keep(std::move(entry));
   }
 
   uint64_t last_seq() const { return last_seq_; }
@@ -231,6 +243,18 @@ class ConsoleRing : public content::WebContentsObserver,
   }
   friend class content::WebContentsUserData<ConsoleRing>;
 
+  void Keep(ConsoleEntry entry) {
+    entry.seq = ++last_seq_;
+    entry.time = base::Time::Now().InMillisecondsFSinceUnixEpoch();
+    entries_.push_back(std::move(entry));
+    ++Counts().captured;
+    if (entries_.size() > kConsoleRingSize) {
+      entries_.pop_front();
+      ++Counts().evicted;
+    }
+  }
+
+  ConsoleAllowance allowance_;
   std::deque<ConsoleEntry> entries_;
   uint64_t last_seq_ = 0;
   const uint64_t generation_;
@@ -345,10 +369,11 @@ base::expected<base::DictValue, std::string> ConsoleDelta(
   }
   ++Counts().reads;
   WatchConsoleOf(contents);
-  const ConsoleRing* ring = ConsoleRing::FromWebContents(contents);
+  ConsoleRing* ring = ConsoleRing::FromWebContents(contents);
   if (!ring) {
     return base::unexpected("ardia: this tab keeps no console ring");
   }
+  ring->NoteLeftOut();
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   base::DictValue out = ring->Delta(
       after, generation, std::clamp<size_t>(limit, 1, kConsoleDeltaMax),

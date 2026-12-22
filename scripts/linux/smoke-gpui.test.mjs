@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, PROBE_NAME, siteControlsPoint, verifyExtensionPopup, FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, unpackPackage, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, PROBE_NAME, siteControlsPoint, verifyExtensionPopup, FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, fieldPress, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, unpackPackage, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 import { test } from "node:test";
 import { EXTENSION_UI, extensionDraw, extensionPress, paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive, OUTPUT, PAGE_RECT, FIELD_RECT } from "./smoke-gpui-fixtures.mjs";
 import { writeSeededBlocker } from "../ubo/fixture.mjs";
@@ -1108,7 +1108,7 @@ test("the X11 menu check fails when the click that closes the menu also reaches 
   assert.equal(results.length, 1);
 });
 
-function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false }) {
+function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false, keyReachesField = false }) {
   const outRoot = makeTempDir(t);
   const presses = [];
   const chords = [];
@@ -1124,7 +1124,7 @@ function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesF
   const keys = (chord) => {
     chords.push(chord);
     bar = settings.some((values) => values.newTabOpens === "commandBar");
-    if (chordReachesField) events.push({ type: "input", seq: events.length });
+    if (chordReachesField || (keyReachesField && chord === "z")) events.push({ type: "input", seq: events.length });
   };
   const setSettings = async (values) => {
     settings.push(values);
@@ -1148,8 +1148,8 @@ test("the X11 command bar check opens the bar with Ctrl+T and passes once a clic
   const { run, results, presses, chords, settings, outRoot } = x11CommandBarRun(t, { pageClickClosesBar: true });
   await run;
   assert.deepEqual(settings, [{ newTabOpens: "commandBar" }]);
-  assert.deepEqual(chords, ["ctrl+t"]);
-  assert.deepEqual(presses, [{ ...pagePressAway(PAGE_RECT), button: 1 }]);
+  assert.deepEqual(chords, ["ctrl+t", "z"]);
+  assert.deepEqual(presses, [{ ...fieldPress(PAGE_RECT, 1), button: 1 }, { ...pagePressAway(PAGE_RECT), button: 1 }]);
   assert.match(results[0], /^PASS {2}command bar: Ctrl\+T over the page opened the command bar over it on X11, covering 40000 of the page's pixels/);
   assert.match(results[1], /^PASS {2}command bar: a click on the page at \(990,775\) closed it and the page shows whole again, and the page took that click once/);
   assert.ok(existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.open)) && existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.pageClick)));
@@ -1162,13 +1162,15 @@ test("the X11 command bar check fails when a click on the page leaves the comman
   assert.equal(results.length, 1);
 });
 
-test("the X11 command bar check fails when the click reaches the page other than once or the chord reaches its field", async (t) => {
+test("the X11 command bar check fails when the click reaches the page other than once or a key reaches its field", async (t) => {
   const twice = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 2 });
   await assert.rejects(twice.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 2 times, not once/);
   const never = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 0 });
   await assert.rejects(never.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 0 times, not once/);
   const typed = x11CommandBarRun(t, { pageClickClosesBar: true, chordReachesField: true });
-  await assert.rejects(typed.run, /command bar: Ctrl\+T and the click reached the page's field/);
+  await assert.rejects(typed.run, /command bar: a key typed in the open command bar/);
+  const leaked = x11CommandBarRun(t, { pageClickClosesBar: true, keyReachesField: true });
+  await assert.rejects(leaked.run, /command bar: a key typed in the open command bar .* reached that field \(#13230\)/);
 });
 
 test("displayLaunch loads the probe extension in the first launch only, with the switch Chromium needs for --load-extension", () => {

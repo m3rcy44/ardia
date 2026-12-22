@@ -55,6 +55,7 @@ pub enum Outcome {
     Stopped,
     Full,
     Quiet,
+    QuietTimeout,
     Unsaved,
     Off,
 }
@@ -70,7 +71,7 @@ pub fn doorbell_outcome_field(outcome: Outcome) -> Option<&'static str> {
         Outcome::Left => "cli_socket_doorbell_left",
         Outcome::Stopped => "cli_socket_doorbell_stopped",
         Outcome::Unsaved => "cli_socket_doorbell_unsaved",
-        Outcome::Full | Outcome::Quiet | Outcome::Off => return None,
+        Outcome::Full | Outcome::Quiet | Outcome::QuietTimeout | Outcome::Off => return None,
     })
 }
 
@@ -79,7 +80,7 @@ pub fn refusal(outcome: Outcome) -> &'static str {
         Outcome::Deny | Outcome::Quiet => {
             "You chose Don't Allow when Ardia asked whether this program may control it."
         }
-        Outcome::Timeout => {
+        Outcome::Timeout | Outcome::QuietTimeout => {
             "Ardia asked whether this program may control it, and nobody answered in time."
         }
         Outcome::Unshown => {
@@ -146,7 +147,7 @@ pub enum Ring {
 pub struct Doorbell {
     asks: BTreeMap<u64, Ask>,
     waiting: HashMap<u64, u64>,
-    quiet: HashMap<String, f64>,
+    quiet: HashMap<String, (f64, Outcome)>,
     next: u64,
 }
 
@@ -159,9 +160,9 @@ impl Doorbell {
         token: PeerToken,
         now: f64,
     ) -> Ring {
-        self.quiet.retain(|_, until| *until > now);
-        if key.as_ref().is_some_and(|key| self.quiet.contains_key(key)) {
-            return Ring::Refused(Outcome::Quiet);
+        self.quiet.retain(|_, (until, _)| *until > now);
+        if let Some(&(_, outcome)) = key.as_ref().and_then(|key| self.quiet.get(key)) {
+            return Ring::Refused(outcome);
         }
         if self.waiting.len() >= MAX_WAITING {
             return Ring::Refused(Outcome::Full);
@@ -342,7 +343,13 @@ impl Doorbell {
         let Some(key) = key else {
             return;
         };
-        self.quiet.insert(key.to_owned(), now + QUIET_AFTER_REFUSAL);
+        let retry = if outcome == Outcome::Timeout {
+            Outcome::QuietTimeout
+        } else {
+            Outcome::Quiet
+        };
+        self.quiet
+            .insert(key.to_owned(), (now + QUIET_AFTER_REFUSAL, retry));
         let same: Vec<u64> = self
             .asks
             .values()

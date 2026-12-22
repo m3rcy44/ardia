@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 mod chromium_proof;
+mod chromium_save;
 
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteDataCarry, SiteDataChromiumWrites, SiteDataSkip};
@@ -24,6 +25,7 @@ use crate::coordinator::AppCoordinator;
 use chromium_proof::{
     ChromiumDeletionProof, CookieWriteContext, filter_chromium_cookie_writes, restore_base_key,
 };
+use chromium_save::{record_shared_cookies, save_chromium_cookies};
 
 type ChromiumWritten = (u64, u64, u64, HashSet<String>, u64, u64);
 
@@ -1724,7 +1726,7 @@ impl AppCoordinator {
             drop,
             storage,
             cookie_base,
-            mut webkit_expiries,
+            webkit_expiries,
             cookies,
             storage_merges,
             conflicts,
@@ -1777,6 +1779,8 @@ impl AppCoordinator {
             };
         let cookies_landed =
             written_cookies >= put.len() as u64 && written_removed >= drop.len() as u64;
+        let chromium_saved =
+            cookies.base == cookie_base || save_chromium_cookies(&self, profile).await;
         let carry = SiteDataCarry {
             cookies: written_cookies,
             removed: written_removed,
@@ -1816,7 +1820,8 @@ impl AppCoordinator {
                 },
             });
         }
-        let reconciled = cookies_landed && storage.keys().all(|o| landed.contains(o));
+        let reconciled =
+            chromium_saved && cookies_landed && storage.keys().all(|o| landed.contains(o));
         if reconciled
             && still.as_ref().is_none_or(|still| still())
             && let Some((revision, checked_origins)) = webkit_restore
@@ -1825,34 +1830,16 @@ impl AppCoordinator {
         }
         with_ledger(data_dir.as_deref(), |ledger| {
             let p = ledger.entry(profile.to_owned()).or_default();
-            for key in cookie_base.keys() {
-                p.cookies.remove(key);
-                p.webkit_cookie_expiries.remove(key);
+            if chromium_saved {
+                record_shared_cookies(
+                    p,
+                    &cookie_base,
+                    cookies,
+                    cookies_landed,
+                    landed_cookies.as_ref(),
+                    webkit_expiries,
+                );
             }
-            let mut base = cookies.base;
-            for (key, _) in cookies.put {
-                if let Some(actual) = &landed_cookies
-                    && let Some(fingerprint) = actual.get(&key)
-                {
-                    webkit_expiries.remove(&key);
-                    base.insert(key, fingerprint.clone());
-                } else if landed_cookies.is_some() || !cookies_landed {
-                    restore_base_key(&cookie_base, &mut base, &key);
-                } else {
-                    webkit_expiries.remove(&key);
-                }
-            }
-            for (key, _) in cookies.drop {
-                if landed_cookies
-                    .as_ref()
-                    .map_or(!cookies_landed, |actual| actual.contains_key(&key))
-                {
-                    restore_base_key(&cookie_base, &mut base, &key);
-                }
-            }
-            webkit_expiries.retain(|key, _| base.contains_key(key));
-            p.webkit_cookie_expiries.extend(webkit_expiries);
-            p.cookies.extend(base);
             for (o, before, merged) in &storage_merges {
                 let keys: Vec<String> = merged
                     .put
@@ -2132,6 +2119,7 @@ mod tests {
             let ids = ardia_state::ids::IdGen::with_launch(launch);
             let store = Arc::new(BrowserStore::in_memory(state, ids));
             let mock = Arc::new(MockBrowserEngine::started());
+            mock.set_service_handler("ac_cookies_import", |_, _| Ok(json!({ "imported": 1 })));
             let app = AppCoordinator::new(store, mock.clone(), crate::CoordinatorConfig::default());
             app.start();
             let act = |a| app.dispatch_action(a).unwrap();
@@ -4892,6 +4880,42 @@ mod tests {
         let carried = block_on(move_page);
         assert_eq!(carried, 0);
         assert!(!h.sent_same_sites().contains_key("NetflixId"));
+    }
+
+    #[test]
+    fn a_sign_in_counts_as_shared_only_once_chromium_saved_it() {
+        for saves in [false, true] {
+            let h = Harness::new(&format!("saved-sign-in-{saves}"));
+            h.accept(&[]);
+            h.mock
+                .set_service_handler("ac_cookies_import", move |_, _| match saves {
+                    true => Ok(json!({ "imported": 1 })),
+                    false => Err(EngineError::bad_argument("not saved")),
+                });
+            let login = login_cookie("login", "signed-in");
+            let copy = || h.write("app.test", vec![login.clone()], vec![], St::new(), None);
+            assert_eq!(block_on(copy()).cookies, 1);
+            let shared = h.ledger(|entry| entry.cookies.clone());
+            assert_eq!(shared.contains_key(&cookie_key(&login)), saves);
+            assert_eq!(h.svc_calls("ac_cookies_import"), 1);
+
+            let restarted_without_it = merge_site_cookies(
+                &[],
+                from_ref(&login),
+                &shared,
+                &mut BTreeMap::new(),
+                now_ms() / 1000.0,
+                SourceWins::when_one_side_missing(true),
+                Webkit,
+                |_| false,
+            );
+            assert_eq!(restarted_without_it.drop.is_empty(), !saves);
+
+            h.mock_svc("ac_cookies_import", json!({ "imported": 1 }));
+            block_on(copy());
+            let shared = h.ledger(|entry| entry.cookies.clone());
+            assert!(shared.contains_key(&cookie_key(&login)));
+        }
     }
 
     #[test]

@@ -40,14 +40,14 @@ impl SettingsWindowView {
         if self.state.profile_order.len() <= 1 {
             return;
         }
-        let stays = self.host.profile_data_stays(&profile);
+        let deleted = self.host.data_deleted_with(&profile);
         let platform = crate::platform::current(cx);
         let host = self.host.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(stays) = stays.await else {
+            let Ok(deleted) = deleted.await else {
                 return;
             };
-            let question = delete_profile_question_on(platform, &name, stays);
+            let question = delete_profile_question_on(platform, &name, deleted);
             let asked = cx.update(|window, cx| host.confirm_attached(window, cx, question));
             if let Ok(answer) = asked
                 && answer.await.unwrap_or(false)

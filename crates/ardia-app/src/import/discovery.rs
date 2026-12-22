@@ -405,6 +405,7 @@ pub(super) fn detect_browsers_at(
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
     let home = places.home.as_path();
+    let mut listed = std::collections::HashSet::new();
     BROWSERS
         .iter()
         .filter_map(|definition| {
@@ -415,7 +416,16 @@ pub(super) fn detect_browsers_at(
                     }
                     Vec::new()
                 }
-                Family::Firefox => firefox_profiles(definition, &definition.data_dir_in(places)?),
+                Family::Firefox => {
+                    let mut found = firefox_profiles(definition, &definition.data_dir_in(places)?);
+                    found.retain(|profile| {
+                        Path::new(&profile.path)
+                            .canonicalize()
+                            .ok()
+                            .is_none_or(|real| listed.insert(real))
+                    });
+                    found
+                }
                 Family::Chromium | Family::Arc => {
                     let root = definition.data_dir_in(places)?;
                     let mut found = chromium_profiles(definition, &root);

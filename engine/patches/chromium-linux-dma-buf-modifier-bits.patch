@@ -1,0 +1,30 @@
+On Linux, the graphics process no longer crashes at start with some AMD graphics cards. Ozone passes a buffer's
+64-bit format modifier to EGL as two 32-bit halves, and each half went through base::checked_cast<EGLint>(), which ends
+the process when bit 31 is set. AMD GFX8 (Polaris) modifiers from recent Mesa, such as 0x02000001D0CA0400, have it set.
+EGL wants the raw bits, so the halves are passed on unchanged. Offsets keep the checked conversion.
+Backport of Chromium 7396c0484dac ("[ozone] Don't range-check DRM modifier halves as EGLint").
+
+--- a/ui/ozone/common/native_pixmap_egl_binding.cc
++++ b/ui/ozone/common/native_pixmap_egl_binding.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <array>
+ 
++#include "base/bit_cast.h"
+ #include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+@@ -237,9 +238,11 @@
+         CHECK(attrs_plane < std::size(kPlaneHiModifierAttrs),
+               base::NotFatalUntil::M163);
+         attrs.push_back(kPlaneLoModifierAttrs[attrs_plane]);
+-        PushEGLintOrDie(modifier & 0xffffffff, attrs);
++        attrs.push_back(
++            base::bit_cast<EGLint>(static_cast<uint32_t>(modifier)));
+         attrs.push_back(kPlaneHiModifierAttrs[attrs_plane]);
+-        PushEGLintOrDie(static_cast<uint32_t>(modifier >> 32), attrs);
++        attrs.push_back(
++            base::bit_cast<EGLint>(static_cast<uint32_t>(modifier >> 32)));
+       }
+     }
+     attrs.push_back(EGL_NONE);

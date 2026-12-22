@@ -59,11 +59,77 @@ function Invoke-Quietly([string]$program, [string]$what) {
   if ($run.ExitCode -ne 0) { throw "$what exited with $($run.ExitCode)" }
 }
 
+function Stop-InstalledCopy {
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase) })
+    foreach ($process in $running) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 300
+  } while ($running.Count -and (Get-Date) -lt $deadline)
+  if ($running.Count) { throw "the reopened Ardia didn't stop: $($running.Name -join ', ')" }
+}
+
+function Invoke-Update([string]$installer) {
+  $data = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installer-check-$([guid]::NewGuid().ToString('N'))"
+  $saved = @{ ARDIA_DATA_DIR = $env:ARDIA_DATA_DIR; ARDIA_BACKGROUND = $env:ARDIA_BACKGROUND }
+  New-Item -ItemType Directory -Path $data | Out-Null
+  try {
+    $env:ARDIA_DATA_DIR = $data
+    $env:ARDIA_BACKGROUND = "1"
+    $run = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1" -PassThru
+    $null = $run.Handle
+    if (-not $run.WaitForExit(300000)) { $run.Kill(); throw "the update didn't end in 5 minutes" }
+    return $run.ExitCode
+  } finally {
+    foreach ($name in $saved.Keys) { if ($null -eq $saved[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue } else { Set-Item "Env:$name" $saved[$name] } }
+    Stop-InstalledCopy
+    Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Check-UpdateWhileFilesAreOpen([string]$installer) {
+  $launcher = Join-Path $folder "Ardia.exe"
+  $stamp = [DateTime]::new(2001, 2, 3, 4, 5, 6, [DateTimeKind]::Utc)
+  $load = @'
+$load = Add-Type -PassThru -Name Load -Namespace InstallerCheck -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string name, IntPtr unused, uint flags);'
+if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [IntPtr]::Zero) { exit 3 }
+'@
+  $cases = @(
+    @{ Who = "a scanner reads Ardia.exe"; Installs = $true; Code = 0; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read, Delete")' }
+    @{ Who = "a program keeps Ardia.exe from being replaced"; Installs = $false; Code = 7; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read")' }
+    @{ Who = "Ardia.exe runs"; Installs = $false; Code = 7; Hold = $load }
+  )
+  foreach ($case in $cases) {
+    $ready = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installer-check-$([guid]::NewGuid().ToString('N')).ready"
+    [System.IO.File]::SetLastWriteTimeUtc($launcher, $stamp)
+    $env:ARDIA_CHECK_LAUNCHER = $launcher
+    $env:ARDIA_CHECK_READY = $ready
+    $script = "`$ErrorActionPreference = 'Stop'`n$($case.Hold)`n[System.IO.File]::WriteAllText(`$env:ARDIA_CHECK_READY, 'ready')`nStart-Sleep 300"
+    $holder = Start-Process pwsh -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))) -PassThru -WindowStyle Hidden
+    try {
+      $deadline = (Get-Date).AddSeconds(60)
+      while (-not (Test-Path -LiteralPath $ready) -and -not $holder.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      if (-not (Test-Path -LiteralPath $ready)) { throw "the test couldn't set up '$($case.Who)'" }
+      $code = Invoke-Update $installer
+      $replaced = [System.IO.File]::GetLastWriteTimeUtc($launcher) -ne $stamp
+      if ($code -ne $case.Code -or $replaced -ne $case.Installs) { throw "while $($case.Who), the update exited with $code and replaced Ardia.exe: $replaced" }
+      if ($holder.HasExited) { throw "while $($case.Who), the update closed that program" }
+      Write-Host "installer-check: while $($case.Who), the update exits with $code, replaced: $replaced, and leaves that program running"
+    } finally {
+      if (-not $holder.HasExited) { $holder.Kill(); $holder.WaitForExit() }
+      Remove-Item Env:ARDIA_CHECK_LAUNCHER, Env:ARDIA_CHECK_READY, $ready -ErrorAction SilentlyContinue
+    }
+  }
+  Invoke-Quietly $installer "the install after the update checks"
+}
+
 if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) { throw "'$Setup' does not exist" }
 if ((Test-Path -LiteralPath $entry) -or (Test-Path -LiteralPath $folder)) { throw "Ardia is already installed for this user" }
 if (Test-Path -LiteralPath $shortcut) { throw "a Start Menu shortcut is already at $shortcut, and the uninstall would remove it" }
 $before = Browser-Leftovers
 if ($before.Count) { throw "Ardia's browser registration is already here before the install: $($before -join ', ')" }
+
+& (Join-Path $PSScriptRoot "installer\blocked.test.ps1")
 
 $seededExe = Join-Path $folder "Ardia.exe"
 $loginSeed = @{ Retired = "Ardia WebUI"; RetiredCommand = "`"$seededExe`" --ardia-shell=webui"; Item = "Ardia" }
@@ -195,6 +261,8 @@ try {
   if (Test-Path -LiteralPath $legacyPath) { throw "the next upgrade didn't remove $legacyAsset once it unlocked" }
   if (Test-Path -LiteralPath (Join-Path $folder "ardia-ui")) { throw "the next upgrade left the emptied ardia-ui folder" }
   Write-Host "installer-check: a locked legacy asset keeps its retry record and goes with the next upgrade"
+
+  Check-UpdateWhileFilesAreOpen (Resolve-Path -LiteralPath $Setup).Path
 
   Invoke-Quietly (Join-Path $folder "unins000.exe") "the uninstaller"
   $deadline = (Get-Date).AddSeconds(30)

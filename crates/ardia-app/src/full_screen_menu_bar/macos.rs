@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Once;
@@ -43,6 +43,7 @@ unsafe extern "C" {
 
 thread_local! {
     static CHANGED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    static SPACE_SWITCHES: Cell<u64> = const { Cell::new(0) };
 }
 
 fn changed() {
@@ -96,13 +97,20 @@ pub(crate) fn watch(on_change: impl Fn() + 'static) {
 }
 
 fn observe_space_changes() {
-    let block = RcBlock::new(|_: NonNull<AnyObject>| changed_without_unwinding());
+    let block = RcBlock::new(|_: NonNull<AnyObject>| {
+        SPACE_SWITCHES.set(SPACE_SWITCHES.get() + 1);
+        changed_without_unwinding();
+    });
     crate::note_center::observe_forever(
         crate::note_center::Center::Workspace,
         "NSWorkspaceActiveSpaceDidChangeNotification",
         crate::note_center::Queue::Main,
         &block,
     );
+}
+
+pub fn space_switches() -> u64 {
+    SPACE_SWITCHES.get()
 }
 
 fn always_visible_in_full_screen() -> bool {

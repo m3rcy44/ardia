@@ -1,4 +1,5 @@
 use ardia_state::actions::{Action, NewTab, ProfilePatch};
+use ardia_state::closed::ClosedEntry;
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData, session_from_doc};
 use ardia_state::windows::WindowKind;
@@ -16,7 +17,7 @@ fn store() -> BrowserStore {
 }
 
 #[test]
-fn a_tab_closed_by_another_mac_leaves_no_recently_closed_entry() {
+fn a_tab_someone_removed_from_a_shared_folder_goes_to_recently_closed() {
     let store = store();
     let window = store
         .dispatch(Action::OpenWindow {
@@ -57,14 +58,17 @@ fn a_tab_closed_by_another_mac_leaves_no_recently_closed_entry() {
         .unwrap();
     let state = store.snapshot();
     assert!(state.tab(first.as_str()).is_none());
-    assert!(state.newest_closed(Some(&window)).is_none());
+    let entry = state.newest_closed(Some(&window)).expect("an entry");
+    assert!(matches!(entry, ClosedEntry::Tab(c) if c.tab_id.as_ref() == Some(&first)));
     store
         .dispatch(Action::CloseTabs {
-            tabs: vec![second],
+            tabs: vec![second.clone()],
             last_closes_window: false,
         })
         .unwrap();
-    assert!(store.snapshot().newest_closed(Some(&window)).is_some());
+    let state = store.snapshot();
+    let entry = state.newest_closed(Some(&window)).expect("an entry");
+    assert!(matches!(entry, ClosedEntry::Tab(c) if c.tab_id.as_ref() == Some(&second)));
 }
 
 #[test]

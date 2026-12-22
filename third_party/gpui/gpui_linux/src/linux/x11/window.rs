@@ -2111,6 +2111,10 @@ impl PlatformWindow for X11Window {
         self.0.native_views.attach(id, view)
     }
 
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.native_views.leave_keys_to_pointer(leaves);
+    }
+
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         self.0.native_views.set_focused(id);
     }

@@ -4,8 +4,7 @@ use crate::omnibox::suggest::PageRow;
 use rows::Rows;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
-use std::sync::Arc;
+use std::collections::BinaryHeap;
 
 mod rows;
 
@@ -134,18 +133,8 @@ impl HistoryEntry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VisitKind {
-    Intentional,
-    Incidental,
-}
-
-pub const RANKING_SAMPLE_SIZE: usize = 10;
-const HALF_LIFE_MS: f64 = 30.0 * 86_400_000.0;
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
-    visit_kinds: Arc<HashMap<String, Vec<(Millis, VisitKind)>>>,
     entries: Rows,
 }
 
@@ -159,7 +148,6 @@ impl History {
     pub fn from_entries(entries: impl IntoIterator<Item = HistoryEntry>) -> Self {
         let entries = entries.into_iter();
         let mut history = History {
-            visit_kinds: Arc::default(),
             entries: Rows::with_capacity(entries.size_hint().0.min(MAX_ENTRIES)),
         };
         for entry in entries {
@@ -167,54 +155,6 @@ impl History {
         }
         history.trim();
         history
-    }
-
-    pub fn note_visit_kind(&mut self, url: &str, at: Millis, kind: VisitKind) {
-        let Some(page) = self.get(url) else { return };
-        if !page
-            .visit_times
-            .iter()
-            .rev()
-            .take(RANKING_SAMPLE_SIZE)
-            .any(|&visit| visit == at)
-        {
-            return;
-        }
-        let url = page.url.clone();
-        let visits = Arc::make_mut(&mut self.visit_kinds).entry(url).or_default();
-        if visits.len() < RANKING_SAMPLE_SIZE {
-            visits.push((at, kind));
-        }
-    }
-
-    pub fn frequent_page_score(&self, page: &HistoryEntry, bookmarked: bool, now: Millis) -> f64 {
-        let fallback = [page.last_visit];
-        let samples = if page.visit_times.is_empty() {
-            &fallback[..]
-        } else {
-            &page.visit_times[page.visit_times.len().saturating_sub(RANKING_SAMPLE_SIZE)..]
-        };
-        let kinds = self.visit_kinds.get(&page.url);
-        let sum: f64 = samples
-            .iter()
-            .map(|&at| {
-                let kind = kinds.and_then(|visits| {
-                    visits
-                        .iter()
-                        .find(|(time, _)| *time == at)
-                        .map(|(_, kind)| *kind)
-                });
-                let weight = match kind {
-                    Some(VisitKind::Incidental) => 20.0,
-                    Some(VisitKind::Intentional) => 100.0,
-                    None if bookmarked => 100.0,
-                    None => 50.0,
-                };
-                let age = now.saturating_sub(at).max(0) as f64;
-                weight * (-age / HALF_LIFE_MS).exp2()
-            })
-            .sum();
-        sum * f64::from(page.visits) / samples.len() as f64
     }
 
     pub fn len(&self) -> usize {
@@ -294,11 +234,6 @@ impl History {
     }
 
     pub fn remove(&mut self, url: &str) -> bool {
-        if let Some(page) = self.entries.get(url)
-            && self.visit_kinds.contains_key(&page.url)
-        {
-            Arc::make_mut(&mut self.visit_kinds).remove(&page.url);
-        }
         self.entries.remove(url)
     }
 
@@ -310,14 +245,11 @@ impl History {
             return before;
         }
         self.entries.retain(keep);
-        if self.len() < before {
-            Arc::make_mut(&mut self.visit_kinds).retain(|url, _| self.entries.get(url).is_some());
-        }
         before - self.entries.len()
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        self.entries = Rows::default();
     }
 
     fn trim(&mut self) {

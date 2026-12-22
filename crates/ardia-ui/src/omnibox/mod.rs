@@ -618,12 +618,19 @@ impl CommandPanel {
             return false;
         }
         let start = StartRows::of(&after.settings);
-        start != StartRows::of(&before.settings)
-            || before.settings.show_bookmarks != after.settings.show_bookmarks
-            || !Arc::ptr_eq(&before.bookmarks, &after.bookmarks)
-            || (start.frequent
-                && (!Arc::ptr_eq(&before.history, &after.history)
-                    || Self::profile_of(before, window) != Self::profile_of(after, window)))
+        if start != StartRows::of(&before.settings) {
+            return true;
+        }
+        let profile = Self::profile_of(after, window);
+        start.frequent
+            && (profile != Self::profile_of(before, window)
+                || (!profile.is_incognito()
+                    && (before.settings.command_bar_switch_to_tab
+                        != after.settings.command_bar_switch_to_tab
+                        || before.suggestion_history(&profile).map(Arc::as_ptr)
+                            != after.suggestion_history(&profile).map(Arc::as_ptr)
+                        || before.shown_page(window.as_str()).map(|tab| &tab.url)
+                            != after.shown_page(window.as_str()).map(|tab| &tab.url))))
     }
 
     pub(crate) fn refresh_start_rows(
@@ -632,7 +639,23 @@ impl CommandPanel {
         window: &WindowId,
         cx: &mut gpui::App,
     ) {
-        self.refresh(state, window, false, ardia_state::store::now_ms(), cx);
+        let now = ardia_state::store::now_ms();
+        if self.has_frequent_rows()
+            || (state.settings.shows_frequent_pages()
+                && !Self::profile_of(state, window).is_incognito())
+        {
+            self.rebuild(state, window, false, now, cx);
+        } else {
+            self.refresh(state, window, false, now, cx);
+        }
+    }
+
+    fn has_frequent_rows(&self) -> bool {
+        self.idle()
+            && matches!(
+                self.result.items.first(),
+                Some(Suggestion::Page { visited: true, .. })
+            )
     }
 
     pub fn go_enabled(&self) -> bool {
@@ -913,7 +936,12 @@ impl CommandPanel {
         };
         let result = match &indexed {
             Some(indexed) => self.suggest(state, window, prevent_inline, now, &indexed.index),
-            None if self.idle() => start_suggestions(state, window, now),
+            None if self.idle() => start_suggestions(
+                state,
+                window,
+                now,
+                Self::switch_exempt(&self.came_from, state, window),
+            ),
             None => SuggestionResult::default(),
         };
         let completion = if prevent_inline || self.scope.is_some() {
@@ -954,8 +982,14 @@ impl CommandPanel {
             self.freed_rows_key = None;
         }
         let holding = self.pointer_over_rows && self.freed_rows_key.is_none();
+        let can_hold = !self.has_frequent_rows()
+            || self
+                .result
+                .items
+                .iter()
+                .all(|row| waiting.result.items.contains(row));
         if rows_wait(
-            holding,
+            holding && can_hold,
             self.shown_rows_key.as_deref(),
             &self.result.items,
             &waiting.key,
@@ -984,7 +1018,13 @@ impl CommandPanel {
         if self.shown_rows_key.as_ref() != Some(&rows.key)
             || !same_rows(&self.result.items, &rows.result.items)
         {
-            self.set_selection((!rows.result.items.is_empty()).then_some(0));
+            let held = (self.has_frequent_rows()
+                && self.shown_rows_key.as_ref() == Some(&rows.key))
+            .then(|| held_key(&self.result.items, self.selected?, &self.typed))
+            .flatten();
+            let selected = held_index(&rows.result.items, held.as_deref())
+                .or_else(|| (!rows.result.items.is_empty()).then_some(0));
+            self.set_selection(selected);
         }
         self.shown_rows_key = Some(rows.key);
         self.completion = rows.completion;
@@ -2026,7 +2066,7 @@ mod tests {
     }
 
     fn start_urls(s: &BrowserState, window: &WindowId) -> Vec<String> {
-        start_suggestions(s, window, 99_000)
+        start_suggestions(s, window, 99_000, None)
             .items
             .iter()
             .filter_map(|i| match i {
@@ -2134,46 +2174,19 @@ mod tests {
     }
 
     #[test]
-    fn frequent_start_weights_visits_and_halves_every_thirty_days() {
-        use ardia_state::history::{History, VisitKind};
-        let url = "https://example.test/";
-        let mut page = frequent_entry(url, 3);
-        page.visit_times = vec![1, 2, 3];
-        let mut history = History::from_entries([page.clone()]);
-        history.note_visit_kind(url, 1, VisitKind::Intentional);
-        history.note_visit_kind(url, 2, VisitKind::Incidental);
-        let score = history.frequent_page_score(&page, false, 3);
-        assert!((score - 170.0).abs() < 0.001);
-        assert!((history.frequent_page_score(&page, true, 3) - 220.0).abs() < 0.001);
-        let later = 3 + 30_i64 * 86_400_000;
-        assert!((history.frequent_page_score(&page, false, later) - score / 2.0).abs() < 0.001);
-        history.remove(url);
-        assert!((history.frequent_page_score(&page, false, 3) - 150.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn frequent_start_samples_only_the_latest_ten_visits() {
-        let mut page = frequent_entry("https://example.test/", 20);
-        page.visit_times = vec![1];
-        page.visit_times.extend([3_000_000_000; 10]);
-        let history = ardia_state::history::History::from_entries([page.clone()]);
-        assert_eq!(
-            history.frequent_page_score(&page, false, 3_000_000_000),
-            1000.0
-        );
-    }
-
-    #[test]
     fn frequent_start_keeps_the_best_page_per_host_and_respects_privacy() {
         let (mut state, ids, _, window) = start_world();
         let profile = CommandPanel::profile_of(&state, &window);
-        let tabs = start_urls(&state, &window);
+        let tabs = start_suggestions(&state, &window, 99_000, None);
+        let active = state.shown_page(window.as_str()).unwrap().url.clone();
         state
             .apply(
                 ardia_state::Action::ReplaceHistory {
                     profile: profile.clone(),
                     entries: vec![
                         frequent_entry("https://site.test/a", 3),
+                        frequent_entry(&active, 50),
+                        frequent_entry("https://user:pass@secret.test/", 50),
                         frequent_entry("https://www.site.test/b", 7),
                         frequent_entry("https://one.com", 5),
                         frequent_entry("https://once.test", 1),
@@ -2184,7 +2197,7 @@ mod tests {
                 &ids,
             )
             .unwrap();
-        assert_eq!(start_urls(&state, &window), tabs);
+        assert_eq!(start_suggestions(&state, &window, 99_000, None), tabs);
         let settings = Arc::make_mut(&mut state.settings);
         settings.new_tab_opens = ardia_state::settings::NewTabOpens::CommandBar;
         settings.command_bar_frequently_visited = true;
@@ -2192,7 +2205,7 @@ mod tests {
             start_urls(&state, &window),
             ["https://www.site.test/b", "https://one.com"]
         );
-        let rows = start_suggestions(&state, &window, 99_000);
+        let rows = start_suggestions(&state, &window, 99_000, None);
         assert!(matches!(
             &rows.items[1],
             Suggestion::Page {
@@ -2200,57 +2213,87 @@ mod tests {
                 ..
             }
         ));
+        Arc::make_mut(&mut state.settings).command_bar_switch_to_tab = false;
+        assert!(matches!(
+            &start_suggestions(&state, &window, 99_000, None).items[1],
+            Suggestion::Page { tab_id: None, .. }
+        ));
         Arc::make_mut(&mut state.settings).command_bar_history = false;
-        assert_eq!(start_urls(&state, &window), tabs);
+        assert_eq!(start_suggestions(&state, &window, 99_000, None), tabs);
         Arc::make_mut(&mut state.settings).command_bar_history = true;
         let shown = Arc::make_mut(Arc::make_mut(&mut state.windows).get_mut(&window).unwrap());
         shown.profile_id = ardia_state::ProfileId::incognito(&window, &profile);
         assert!(start_urls(&state, &window).is_empty());
     }
 
-    #[gpui::test]
-    fn frequent_start_reranks_visible_bookmarks(cx: &mut gpui::TestAppContext) {
-        use crate::tests::support::{Browser, setting};
+    #[test]
+    fn frequent_start_private_tabs_match_the_unmodified_fallback() {
         use ardia_state::Action;
-
-        let browser = Browser::open(cx);
-        setting(&browser, cx, "newTabOpens", "commandBar");
-        setting(&browser, cx, "commandBarFrequentlyVisited", true);
-        let profile = browser.profile();
-        let saved = "https://saved.test/docs";
-        browser.act(
-            cx,
-            Action::ReplaceHistory {
-                profile: profile.clone(),
-                entries: vec![
-                    frequent_entry("https://first.test/", 4),
-                    frequent_entry(saved, 3),
-                ],
-            },
+        let (mut state, ids, _, regular) = start_world();
+        let profile = CommandPanel::profile_of(&state, &regular);
+        let url = "https://private-tab.test/";
+        let private = state
+            .apply(
+                Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Incognito,
+                    profile: Some(profile.clone()),
+                    url: Some(url.into()),
+                    frame: None,
+                },
+                98_000,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        state
+            .apply(
+                Action::NewTab {
+                    window: private.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://other-private.test/".into()),
+                        ..Default::default()
+                    },
+                },
+                99_000,
+                &ids,
+            )
+            .unwrap();
+        let fallback = start_suggestions(&state, &private, 99_000, None);
+        assert!(
+            matches!(fallback.items.as_slice(), [Suggestion::Page { url: page, bookmarked: false, visited: false, .. }] if page == url)
         );
-        browser.keys(cx, "cmd-t");
-        let top = |cx: &mut gpui::TestAppContext| {
-            browser.view(cx, |view| {
-                matches!(&view.panel().result.items[0], Suggestion::Page {url, bookmarked: true, ..} if url == saved)
-            })
-        };
-        assert!(!top(cx));
-        browser.act(
-            cx,
-            Action::AddBookmark {
-                profile,
-                parent: None,
-                title: "Saved".into(),
-                url: saved.into(),
-            },
-        );
-        assert!(top(cx));
-        setting(&browser, cx, "showBookmarks", false);
-        assert!(!top(cx));
+        state
+            .apply(
+                Action::AddBookmark {
+                    profile: profile.clone(),
+                    parent: None,
+                    title: "Regular bookmark".into(),
+                    url: url.into(),
+                },
+                99_000,
+                &ids,
+            )
+            .unwrap();
+        state
+            .apply(
+                Action::ReplaceHistory {
+                    profile,
+                    entries: vec![frequent_entry("https://regular-history.test/", 20)],
+                },
+                99_000,
+                &ids,
+            )
+            .unwrap();
+        assert_eq!(start_suggestions(&state, &private, 99_000, None), fallback);
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.new_tab_opens = ardia_state::settings::NewTabOpens::CommandBar;
+        settings.command_bar_frequently_visited = true;
+        assert_eq!(start_suggestions(&state, &private, 99_000, None), fallback);
     }
 
     #[gpui::test]
-    fn frequent_start_updates_when_history_is_cleared(cx: &mut gpui::TestAppContext) {
+    fn frequent_start_preserves_selection_and_drops_deleted_history(cx: &mut gpui::TestAppContext) {
         use crate::tests::support::{Browser, setting};
         use ardia_state::Action;
 
@@ -2263,7 +2306,10 @@ mod tests {
             cx,
             Action::ReplaceHistory {
                 profile: profile.clone(),
-                entries: vec![frequent_entry(url, 4)],
+                entries: vec![
+                    frequent_entry("https://first.test/", 5),
+                    frequent_entry(url, 4),
+                ],
             },
         );
         browser.keys(cx, "cmd-t");
@@ -2276,11 +2322,54 @@ mod tests {
                 })
             };
         assert!(listed(cx));
+        browser.keys(cx, "down");
+        let selected = |cx: &mut gpui::TestAppContext| {
+            browser.view(cx, |view| {
+            let panel = view.panel();
+            matches!(&panel.result.items[panel.selected_index()], Suggestion::Page { url: page, .. } if page == url)
+        })
+        };
+        assert!(selected(cx));
+        let another = ardia_state::ProfileId::from("other-profile".to_owned());
         browser.act(
             cx,
             Action::ReplaceHistory {
+                profile: another,
+                entries: vec![frequent_entry("https://other-profile.test/", 20)],
+            },
+        );
+        assert!(selected(cx));
+        browser.view(cx, |view| {
+            assert_eq!(view.panel().result.items.len(), 2);
+        });
+        browser.act(
+            cx,
+            Action::AddBookmark {
+                profile: profile.clone(),
+                parent: None,
+                title: "First".into(),
+                url: "https://first.test/".into(),
+            },
+        );
+        assert!(selected(cx));
+        browser.act(
+            cx,
+            Action::ReplaceHistory {
+                profile: profile.clone(),
+                entries: vec![
+                    frequent_entry("https://new.test/", 7),
+                    frequent_entry("https://first.test/", 5),
+                    frequent_entry(url, 4),
+                ],
+            },
+        );
+        assert!(selected(cx));
+        browser.act(
+            cx,
+            Action::ClearHistory {
                 profile,
-                entries: vec![],
+                since: None,
+                until: i64::MAX,
             },
         );
         assert!(!listed(cx));

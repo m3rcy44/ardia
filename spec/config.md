@@ -208,17 +208,10 @@ Frequently visited sites are off by default. In **Settings → Appearance → Ne
 to **Command bar**, choose **Expanded**, and turn on **Show frequently visited sites**. This preference
 is local to the browser. Config files, plugins and the CLI cannot enable it.
 
-The list shows up to eight HTTP(S) pages visited at least twice, with the highest-scoring page per host.
-The score multiplies total visits by the average weight of the last ten visits. Each visit loses
-half its weight every 30 days. Typed and bookmarked visits count twice as much as normal visits,
-and reloads count 40% as much, even for bookmarks. Essential tabs get no extra weight.
-Turning off `showBookmarks` hides the star and removes the bookmark bonus.
+The list shows up to eight HTTP(S) pages visited at least twice, with one destination per host.
+It uses Ardia's history frecency score, excludes the current page and can switch to a matching open tab
+when switch-to-tab suggestions are enabled. Page titles and addresses can appear before you type.
 Private windows, disabled history suggestions and empty results use the usual open tabs list.
-
-Visit types come from a read-only snapshot of the profile’s Chromium History database when
-history loads with the preference enabled. The snapshot is limited to 64 MiB. Visits without
-type information, including new visits until history reloads, use bookmark status and age alone
-to determine their weight.
 
 `settings.commandBarStart` configures the list before typing. Plugins and users can set it in the config file.
 

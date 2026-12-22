@@ -613,14 +613,6 @@ impl Settings {
             return settings;
         };
         for (key, value) in fields {
-            if key == "commandBarStart" && value.get("source").is_some() {
-                let mut start = value.clone();
-                if let Some(fields) = start.as_object_mut() {
-                    fields.remove("source");
-                }
-                let _ = settings.set_one(key, &start);
-                continue;
-            }
             match settings.set_one(key, value) {
                 Ok(()) | Err(SettingError::Invalid(_)) => {}
                 Err(SettingError::Unknown(_)) => {
@@ -879,17 +871,12 @@ mod tests {
         assert!(!info.synced && !info.config_file);
         let mut settings = Settings::from_value(Some(&json!({
             "newTabOpens": "commandBar",
-            "commandBarStart": {"source": "frequentlyVisited", "openTabs": {"limit": 4}}
+            "commandBarStart": {"openTabs": {"limit": 4}}
         })));
         assert!(!settings.command_bar_frequently_visited);
         assert_eq!(
             settings.command_bar_start,
             json!({"openTabs": {"limit": 4}})
-        );
-        assert!(
-            settings
-                .set("commandBarStart", &json!({"source": "frequentlyVisited"}))
-                .is_err()
         );
         settings
             .set("commandBarFrequentlyVisited", &json!(true))

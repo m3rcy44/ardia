@@ -1519,6 +1519,14 @@
    "description": "What a new tab's command bar (⌘T) lists before you type.",
    "additionalProperties": false,
    "properties": {
+    "source": {
+     "type": "string",
+     "enum": [
+      "openTabs",
+      "frequentlyVisited"
+     ],
+     "description": "Expanded starts with open tabs by default. Frequently visited sites use profile history when available."
+    },
     "openTabs": {
      "type": "object",
      "additionalProperties": false,

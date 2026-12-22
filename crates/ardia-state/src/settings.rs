@@ -274,6 +274,9 @@ fn command_bar_start(v: &Value) -> bool {
         return false;
     };
     fields.iter().all(|(key, value)| {
+        if key == "source" {
+            return matches!(value.as_str(), Some("openTabs" | "frequentlyVisited"));
+        }
         key == "openTabs"
             && value.as_object().is_some_and(|tabs| {
                 tabs.iter().all(|(k, v)| match k.as_str() {

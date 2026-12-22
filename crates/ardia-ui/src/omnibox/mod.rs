@@ -49,7 +49,7 @@ use crate::keybindings;
 use crate::primitives::text_input::{InputStyle, TextInput};
 
 pub use frame::Variant;
-use start_rows::{StartRows, open_tab_start};
+use start_rows::{StartRows, start_suggestions};
 pub use view::command_panel;
 
 pub const SUGGESTION_LIMIT: usize = 8;
@@ -608,11 +608,20 @@ impl CommandPanel {
         self.new_tab.is_some() && settings.new_tab_command_bar == NewTabCommandBar::Compact
     }
 
-    pub(crate) fn start_rows_changed(&self, before: &Settings, after: &Settings) -> bool {
-        !std::ptr::eq(before, after)
-            && self.open
-            && self.idle()
-            && StartRows::of(before) != StartRows::of(after)
+    pub(crate) fn start_rows_changed(
+        &self,
+        before: &BrowserState,
+        after: &BrowserState,
+        window: &WindowId,
+    ) -> bool {
+        if !self.open || !self.idle() {
+            return false;
+        }
+        let start = StartRows::of(&after.settings);
+        start != StartRows::of(&before.settings)
+            || (start.frequent
+                && (!Arc::ptr_eq(&before.history, &after.history)
+                    || Self::profile_of(before, window) != Self::profile_of(after, window)))
     }
 
     pub(crate) fn refresh_start_rows(
@@ -902,7 +911,7 @@ impl CommandPanel {
         };
         let result = match &indexed {
             Some(indexed) => self.suggest(state, window, prevent_inline, now, &indexed.index),
-            None if self.idle() => open_tab_start(state, window),
+            None if self.idle() => start_suggestions(state, window, now),
             None => SuggestionResult::default(),
         };
         let completion = if prevent_inline || self.scope.is_some() {
@@ -2015,7 +2024,7 @@ mod tests {
     }
 
     fn start_urls(s: &BrowserState, window: &WindowId) -> Vec<String> {
-        open_tab_start(s, window)
+        start_suggestions(s, window, 99_000)
             .items
             .iter()
             .filter_map(|i| match i {
@@ -2109,6 +2118,103 @@ mod tests {
             !start_urls(&s, &a).contains(&"https://one.com".to_owned()),
             "the shown tab is left out"
         );
+    }
+
+    fn frequent_entry(url: &str, visits: u32) -> ardia_state::history::HistoryEntry {
+        ardia_state::history::HistoryEntry {
+            url: url.into(),
+            title: url.into(),
+            favicon: None,
+            visits,
+            last_visit: 90_000,
+            visit_times: vec![],
+        }
+    }
+
+    #[test]
+    fn frequent_start_keeps_the_best_page_per_host_and_respects_privacy() {
+        let (mut state, ids, _, window) = start_world();
+        let profile = CommandPanel::profile_of(&state, &window);
+        let tabs = start_urls(&state, &window);
+        state
+            .apply(
+                ardia_state::Action::ReplaceHistory {
+                    profile: profile.clone(),
+                    entries: vec![
+                        frequent_entry("https://site.test/a", 3),
+                        frequent_entry("https://www.site.test/b", 7),
+                        frequent_entry("https://one.com", 5),
+                        frequent_entry("https://once.test", 1),
+                        frequent_entry("file:///private", 20),
+                    ],
+                },
+                99_000,
+                &ids,
+            )
+            .unwrap();
+        assert_eq!(start_urls(&state, &window), tabs);
+        Arc::make_mut(&mut state.settings).command_bar_start =
+            serde_json::json!({"source": "frequentlyVisited"});
+        assert_eq!(
+            start_urls(&state, &window),
+            ["https://www.site.test/b", "https://one.com"]
+        );
+        let rows = start_suggestions(&state, &window, 99_000);
+        assert!(matches!(
+            &rows.items[1],
+            Suggestion::Page {
+                tab_id: Some(_),
+                ..
+            }
+        ));
+        Arc::make_mut(&mut state.settings).command_bar_history = false;
+        assert_eq!(start_urls(&state, &window), tabs);
+        Arc::make_mut(&mut state.settings).command_bar_history = true;
+        let shown = Arc::make_mut(Arc::make_mut(&mut state.windows).get_mut(&window).unwrap());
+        shown.profile_id = ardia_state::ProfileId::incognito(&window, &profile);
+        assert!(start_urls(&state, &window).is_empty());
+    }
+
+    #[gpui::test]
+    fn frequent_start_updates_when_history_is_cleared(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::{Browser, setting};
+        use ardia_state::Action;
+
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "newTabOpens", "commandBar");
+        setting(
+            &browser,
+            cx,
+            "commandBarStart",
+            serde_json::json!({"source": "frequentlyVisited"}),
+        );
+        let profile = browser.profile();
+        let url = "https://frequent.test/docs";
+        browser.act(
+            cx,
+            Action::ReplaceHistory {
+                profile: profile.clone(),
+                entries: vec![frequent_entry(url, 4)],
+            },
+        );
+        browser.keys(cx, "cmd-t");
+        let listed =
+            |cx: &mut gpui::TestAppContext| {
+                browser.view(cx, |view| {
+                    view.panel().result.items.iter().any(
+                        |item| matches!(item, Suggestion::Page { url: page, .. } if page == url),
+                    )
+                })
+            };
+        assert!(listed(cx));
+        browser.act(
+            cx,
+            Action::ReplaceHistory {
+                profile,
+                entries: vec![],
+            },
+        );
+        assert!(!listed(cx));
     }
 
     #[test]

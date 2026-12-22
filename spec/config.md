@@ -206,6 +206,9 @@ and `compact`. Compact shows the search field and can also show pinned tab rows.
 "commandBarStart": { "openTabs": { "hidePinned": true, "hideTopApps": true, "limit": 5 } }
 ```
 
+- `source` defaults to `"openTabs"`. Set it to `"frequentlyVisited"` in Expanded to show up to eight
+  HTTP(S) pages visited at least twice, with the highest frecency page per host. Private windows,
+  disabled history suggestions and empty results use the usual open tabs list.
 - `openTabs.hidePinned` sets the pinned-tab default when `commandBarShowPinned` is unset. `openTabs.hideTopApps` leaves
   out Top Apps (the tiles) in Expanded. Compact lists only pinned tab rows when enabled. Typing still finds open tabs.
 - `openTabs.limit` (0–20, default 8) is how many open tabs it lists; 0 lists none.

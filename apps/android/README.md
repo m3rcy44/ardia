@@ -69,6 +69,12 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 
+## Address field
+
+The app never writes into the address field while someone types: text the keyboard didn't send restarts its connection,
+which drops letters on their way. Only a tap or a key that uses the completion writes. A completion is drawn after the text, a keyword that opened its search stays in the
+field, hidden, and screen readers get only what was typed (#13688).
+
 ## Tabs in use
 
 A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even

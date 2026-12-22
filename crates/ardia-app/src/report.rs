@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserStore, NewTab, WindowId};
 use ardia_ui::report::identity::anonymous_identity;
 use ardia_ui::report::state::{
@@ -22,6 +21,8 @@ use serde_json::{Map, Value, json};
 
 use crate::live::now_ms;
 use crate::net::{NetError, Reply, Transport};
+
+mod window;
 
 pub const ENDPOINT_ENV: &str = "ARDIA_FEEDBACK_URL";
 
@@ -906,15 +907,6 @@ impl ReportHub {
         self.set(|v| *v = ReportView::default());
     }
 
-    fn window_is_private(&self, window: &WindowId) -> bool {
-        self.store.as_ref().is_some_and(|store| {
-            store
-                .snapshot()
-                .window(window.as_str())
-                .is_some_and(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito())
-        })
-    }
-
     fn ensure_draft_dir(&self) -> PathBuf {
         let mut slot = self.draft_dir.lock();
         if let Some(dir) = slot.as_ref().filter(|d| d.is_dir()) {
@@ -981,6 +973,9 @@ impl ReportHub {
 
     pub fn recording_tick(self: &Arc<Self>, seconds: f64) {
         let view = self.view();
+        if self.recorded_window_closed(&view) {
+            return self.stop_recording();
+        }
         if let RecordingState::Recording {
             seconds: shown,
             include_pages,
@@ -1411,6 +1406,7 @@ mod tests {
     use super::*;
     use crate::net::stub::{StubTransport, json as reply};
     use ardia_engine::BrowserEngine;
+    use ardia_state::windows::WindowKind;
     use ardia_ui::report::state::ReportSource;
     use std::cell::RefCell;
 
@@ -1609,6 +1605,75 @@ mod tests {
         assert_eq!(hub.view().recording, RecordingState::None);
         assert!(!plan.path.exists());
         assert!(hub.files().is_empty());
+    }
+
+    #[test]
+    fn closing_the_recorded_window_stops_the_recording_and_keeps_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("report-window"),
+        ));
+        let open = || {
+            store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .expect("window")
+                .window
+                .expect("id")
+        };
+        let (recorded, other) = (open(), open());
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let hub = ReportHub::new(
+            None,
+            Some(store.clone()),
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(DirectTracer(engine.clone()))),
+        );
+        let show = |window: &WindowId| {
+            hub.command(ReportCommand::Open {
+                window: window.clone(),
+                source: ReportSource::Menu,
+            });
+        };
+        show(&recorded);
+        hub.command(ReportCommand::SetKind(ardia_ui::report::ReportKind::Slow));
+        hub.command(ReportCommand::SetTrace(true));
+        let plan = hub.plan_recording().expect("plan");
+        let backend = MockBackend::new();
+        hub.recording_started(false, backend.clone());
+        hub.recording_tick(1.0);
+        assert!(backend.stops.lock().is_empty());
+        store
+            .dispatch(Action::CloseWindow { window: other })
+            .expect("close");
+        hub.recording_tick(2.0);
+        assert!(backend.stops.lock().is_empty(), "another window closed");
+        let other = open();
+        store
+            .dispatch(Action::CloseWindow { window: recorded })
+            .expect("close");
+        hub.recording_tick(3.0);
+        hub.recording_tick(4.0);
+        std::fs::write(&plan.path, b"mp4").expect("write");
+        let mut stops = std::mem::take(&mut *backend.stops.lock());
+        assert_eq!(stops.len(), 1, "stopped once");
+        assert_eq!(backend.cancels.load(Ordering::SeqCst), 0);
+        stops.remove(0)(Some(Finished {
+            path: plan.path.to_string_lossy().into_owned(),
+            seconds: 3.0,
+            bytes: 3,
+            thumbnail: None,
+            picture_in_picture: false,
+            withheld_windows: 0,
+        }));
+        assert!(!engine.is_tracing(), "the trace ends with the recording");
+        show(&other);
+        assert_eq!(hub.view().window, Some(other));
+        assert!(hub.view().recording.recorded().is_some());
     }
 
     #[test]

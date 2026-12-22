@@ -1,0 +1,8 @@
+id: forced-exit-outside-adapter
+valid:
+  - 'fn fire(code: i32) { crate::platform::ending::end_process(code) }'
+  - 'fn stop() { std::process::exit(0) }'
+  - 'fn stop() { drain_on_exit(); }'
+invalid:
+  - 'fn fire(code: i32) { unsafe { libc::_exit(code) } }'
+  - 'fn fire(code: i32) { unsafe { _exit(code) } }'

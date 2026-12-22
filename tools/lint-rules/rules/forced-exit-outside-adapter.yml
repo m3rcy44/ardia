@@ -1,0 +1,16 @@
+id: forced-exit-outside-adapter
+language: Rust
+severity: error
+message: "ends the process with _exit outside crates/ardia-app/src/ending"
+note: "On Windows _exit runs the exit code of every loaded library, and Chromium's guard there turns a deliberate end into a crash report (#14493). Call crate::platform::ending::end_process: it uses TerminateProcess on Windows and _exit elsewhere."
+ignores:
+  - crates/ardia-app/src/ending/**
+  - crates/**/tests/**
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: (^|::)_exit$
+    - not:
+        matches: in-test-code

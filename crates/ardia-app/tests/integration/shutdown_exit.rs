@@ -115,6 +115,82 @@ fn stalled_sync(dir: &Path, budget: DrainBudget) -> ! {
     announce_and_drain(&app, budget)
 }
 
+#[cfg(windows)]
+mod library_exit_code {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::SystemServices::DLL_PROCESS_DETACH;
+
+    pub const RAN: &str = "library exit code ran";
+    static WATCHED: AtomicBool = AtomicBool::new(false);
+
+    #[used]
+    #[unsafe(link_section = ".CRT$XLC")]
+    static AT_PROCESS_DETACH: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = note;
+
+    unsafe extern "system" fn note(_: *mut c_void, reason: u32, _: *mut c_void) {
+        if reason != DLL_PROCESS_DETACH || !WATCHED.load(Ordering::Acquire) {
+            return;
+        }
+        let mut written = 0;
+        unsafe {
+            WriteFile(
+                GetStdHandle(STD_OUTPUT_HANDLE),
+                RAN.as_ptr(),
+                RAN.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+    }
+
+    pub fn watch() {
+        WATCHED.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn library_exit_scenario_in_a_child_process() {
+    let Ok(scenario) = std::env::var(SCENARIO) else {
+        return;
+    };
+    library_exit_code::watch();
+    if scenario == "leaves-normally" {
+        std::process::exit(DRAIN_TIMEOUT_EXIT);
+    }
+    let _deadline = ardia_app::boot::arm_shutdown_watchdog(DrainBudget {
+        total: Duration::from_millis(50),
+        ..QUIT_DRAIN
+    });
+    std::thread::sleep(CHILD_LIMIT);
+    std::process::exit(0)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_quit_ended_by_its_time_limit_runs_no_library_exit_code() {
+    for (scenario, runs) in [("leaves-normally", true), ("runs-out-of-time", false)] {
+        let ended = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "shutdown_exit::library_exit_scenario_in_a_child_process",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SCENARIO, scenario)
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(DRAIN_TIMEOUT_EXIT), "{scenario}");
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert_eq!(said.contains(library_exit_code::RAN), runs, "{scenario}");
+    }
+}
+
 fn stalled_before_the_worker(budget: DrainBudget) -> ! {
     let _deadline = ardia_app::boot::arm_shutdown_watchdog(budget);
     println!("{DRAINING}");

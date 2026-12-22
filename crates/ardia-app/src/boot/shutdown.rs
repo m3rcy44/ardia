@@ -64,7 +64,7 @@ pub fn arm_shutdown_watchdog(budget: DrainBudget) -> std::time::Instant {
     if crate::shutdown_watchdog::arm(deadline, DRAIN_TIMEOUT_EXIT)
         == crate::shutdown_watchdog::Armed::Missing
     {
-        unsafe { libc::_exit(DRAIN_TIMEOUT_EXIT) }
+        crate::platform::ending::end_process(DRAIN_TIMEOUT_EXIT)
     }
     crate::shutdown_watchdog::deadline().unwrap_or(deadline)
 }

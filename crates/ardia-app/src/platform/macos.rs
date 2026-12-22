@@ -68,6 +68,8 @@ pub(crate) mod dialogs;
 pub(crate) mod doorbell_admission;
 #[path = "../control_doorbell/macos.rs"]
 pub(crate) mod doorbell_prompt;
+#[path = "../ending/unix.rs"]
+pub(crate) mod ending;
 #[path = "../library_actions/unix/macos.rs"]
 pub(crate) mod file_rename;
 #[path = "../shared_folders/macos.rs"]

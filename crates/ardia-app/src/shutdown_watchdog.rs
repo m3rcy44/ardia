@@ -54,7 +54,7 @@ fn fire(exit_code: i32) {
         .compare_exchange(PENDING, FIRED, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        unsafe { libc::_exit(exit_code) }
+        crate::platform::ending::end_process(exit_code)
     }
 }
 
@@ -71,11 +71,11 @@ pub fn finished_by(deadline: Instant) -> bool {
 pub fn conclude(exit_code: i32) {
     match STATE.load(Ordering::Acquire) {
         DONE | UNARMED => {}
-        FIRED => unsafe { libc::_exit(exit_code) },
+        FIRED => crate::platform::ending::end_process(exit_code),
         _ => {
             fire(exit_code);
             if STATE.load(Ordering::Acquire) != DONE {
-                unsafe { libc::_exit(exit_code) }
+                crate::platform::ending::end_process(exit_code)
             }
         }
     }

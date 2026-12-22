@@ -45,6 +45,9 @@ pub mod dia_tabs;
 pub(crate) mod dialogs;
 #[path = "../control_doorbell/prompt.rs"]
 pub(crate) mod doorbell_prompt;
+#[cfg_attr(unix, path = "../ending/unix.rs")]
+#[cfg_attr(not(unix), path = "../ending/windows.rs")]
+pub(crate) mod ending;
 #[path = "../shared_folders/sharing.rs"]
 pub(crate) mod folder_sharing;
 #[path = "../folder_watch/mod.rs"]

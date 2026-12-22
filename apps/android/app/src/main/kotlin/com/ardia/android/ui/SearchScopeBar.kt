@@ -33,8 +33,6 @@ object SearchScopeRules {
         return typed
     }
 
-    fun exitsOnBackspace(text: String, scoped: Boolean): Boolean = scoped && text.isEmpty()
-
     fun placeholder(scope: SearchScopeInfo?): String = scope?.let { "Search ${it.name}" } ?: "Search or type address"
 
     fun offerLabel(scope: SearchScopeInfo): String = "Search ${scope.name}"

@@ -6,14 +6,18 @@ use ardia_state::{BrowserState, WindowId};
 
 const DEFAULT_START_LIMIT: usize = 8;
 
-fn frequent_pages(history: &History, now: i64) -> Vec<&HistoryEntry> {
+fn frequent_pages(
+    history: &History,
+    now: i64,
+    bookmarked: impl Fn(&str) -> bool,
+) -> Vec<&HistoryEntry> {
     let mut best: Vec<(f64, String, &HistoryEntry)> = Vec::new();
     for page in history.entries() {
         let web = page.url.starts_with("https://") || page.url.starts_with("http://");
         if page.visits < 2 || !web {
             continue;
         }
-        let score = page.frecency(now);
+        let score = history.frequent_page_score(page, bookmarked(&page.url), now);
         let at = best.partition_point(|(other, _, entry)| {
             (*other, entry.last_visit, &entry.url) > (score, page.last_visit, &page.url)
         });
@@ -46,11 +50,14 @@ pub(super) fn start_suggestions(
     };
     let active = shown.active_tab_ids.get(&shown.profile_id).cloned();
     let start = StartRows::of(&state.settings);
+    let bookmarks = state.suggestion_bookmarks(&shown.profile_id);
     if start.frequent
         && !shown.profile_id.is_incognito()
         && let Some(history) = state.suggestion_history(&shown.profile_id)
     {
-        let pages = frequent_pages(history, now);
+        let pages = frequent_pages(history, now, |url| {
+            bookmarks.is_some_and(|tree| tree.find_url(url).is_some())
+        });
         if !pages.is_empty() {
             let tabs = ardia_state::tab_share::open_tabs_by_use(state, &shown.profile_id, window);
             let items = pages
@@ -64,7 +71,7 @@ pub(super) fn start_suggestions(
                         .filter(|(tab, _)| tab.url == page.url)
                         .max_by_key(|(_, used)| *used)
                         .map(|(tab, _)| tab.id.clone()),
-                    bookmarked: false,
+                    bookmarked: bookmarks.is_some_and(|tree| tree.find_url(&page.url).is_some()),
                     visited: true,
                 })
                 .collect();
@@ -94,7 +101,7 @@ pub(super) fn start_suggestions(
                     .unwrap_or_else(|| t.title.clone()),
                 favicon: t.favicon.clone(),
                 tab_id: Some(t.id.clone()),
-                bookmarked: false,
+                bookmarked: bookmarks.is_some_and(|tree| tree.find_url(&t.url).is_some()),
                 visited: false,
             })
             .collect(),

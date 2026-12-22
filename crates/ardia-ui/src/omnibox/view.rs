@@ -440,6 +440,18 @@ fn suggestion_row(
     let remove_shown = removable;
     let (title, detail) = suggestion_labels(s);
     let spoken = suggestion::spoken(&title, detail.as_deref());
+    let bookmarked = matches!(
+        s,
+        Suggestion::Page {
+            bookmarked: true,
+            ..
+        }
+    );
+    let spoken = if bookmarked {
+        format!("{spoken} — {}", crate::i18n::t("Bookmark"))
+    } else {
+        spoken
+    };
     let parsed_hint = hint.map(|hint| {
         match hint
             .strip_suffix("  \u{21e5}")
@@ -475,6 +487,12 @@ fn suggestion_row(
         suggestion::title(c.p, title, detail, None)
             .debug_selector(move || format!("suggestion-title-{index}")),
     )
+    .when(bookmarked, |this| {
+        this.child(
+            suggestion::glyph_box(Icon::StarFill, 14., c.p.accent)
+                .debug_selector(move || format!("suggestion-bookmark-{index}")),
+        )
+    })
     .child(div().flex_1())
     .when_some(parsed_hint, |this, (label, has_tab)| {
         this.child(

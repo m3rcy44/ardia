@@ -89,7 +89,7 @@ A few settings only exist in the file:
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `launchActions` | up to 20 command ids, like `["newTab"]` | Runs those commands once per launch, after your tabs are restored |
-| `commandBarStart` | `{"openTabs": {"hidePinned": true, "hideTopApps": true, "limit": 5}}` | In Expanded, set `source` to `"frequentlyVisited"` for up to eight sites from history. The default is `"openTabs"`. `hidePinned` and `hideTopApps` are `true` or `false`; `limit` is a number from 0 to 20, default 8 |
+| `commandBarStart` | `{"openTabs": {"hidePinned": true, "hideTopApps": true, "limit": 5}}` | In Expanded, set `source` to `"frequentlyVisited"` for up to eight sites from history. Typed visits and visible bookmarks rank higher, reloads rank lower, and visit weight halves every 30 days. The default is `"openTabs"`. `hidePinned` and `hideTopApps` are `true` or `false`; `limit` is a number from 0 to 20, default 8 |
 | `pressMotion` | `"still"` (default) or `"bounce"` | A springy press on tabs, tiles and buttons |
 | `folderStyle` | `"profile"` (default) or `"neutral"` | Folders with no colour of their own take the profile's colour, or stay neutral |
 | `liveFolderIcon` | `"folder"` (default) or `"service"` | Shows a live folder's service icon instead of a folder |

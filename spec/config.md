@@ -207,8 +207,17 @@ and `compact`. Compact shows the search field and can also show pinned tab rows.
 ```
 
 - `source` defaults to `"openTabs"`. Set it to `"frequentlyVisited"` in Expanded to show up to eight
-  HTTP(S) pages visited at least twice, with the highest frecency page per host. Private windows,
-  disabled history suggestions and empty results use the usual open tabs list.
+  HTTP(S) pages visited at least twice, with the highest-scoring page per host.
+  The score multiplies total visits by the average weight of the last ten visits. Each visit loses
+  half its weight every 30 days. Typed and bookmarked visits count twice as much as normal visits,
+  and reloads count 40% as much, even for bookmarks. Essential tabs get no extra weight.
+  Turning off `showBookmarks` hides the star and removes the bookmark bonus.
+  Private windows, disabled history suggestions and empty results use the usual open tabs list.
+
+  Visit types come from a read-only snapshot of the profile’s Chromium History database when
+  history loads with this source enabled. The snapshot is limited to 64 MiB. Visits without
+  type information, including new visits until history reloads, use bookmark status and age alone
+  to determine their weight.
 - `openTabs.hidePinned` sets the pinned-tab default when `commandBarShowPinned` is unset. `openTabs.hideTopApps` leaves
   out Top Apps (the tiles) in Expanded. Compact lists only pinned tab rows when enabled. Typing still finds open tabs.
 - `openTabs.limit` (0–20, default 8) is how many open tabs it lists; 0 lists none.

@@ -182,6 +182,34 @@ fn owner_of(state: &BrowserState, event_folder: &str) -> Option<ProfileId> {
     owners_of(state, event_folder).into_iter().next()
 }
 
+fn load_visit_kinds(history: &mut History, profile_dir: &str) -> Result<(), String> {
+    use crate::import_readers::{sqlite::Snapshot, webkit_to_unix_ms};
+    use ardia_state::history::VisitKind;
+    let path = std::path::Path::new(profile_dir).join("History");
+    let db = Snapshot::in_memory(&path, 64 * 1024 * 1024)?;
+    db.query(
+        "SELECT u.url AS address, v.visit_time, v.transition FROM visits v
+         JOIN urls u ON u.id = v.url WHERE u.hidden = 0 AND u.visit_count >= 2
+         AND (v.transition & 255) IN (1, 2, 8, 9, 10)
+         ORDER BY v.visit_time DESC LIMIT 100000",
+        |row| {
+            if let (Some(url), Some(at), Some(transition)) = (
+                row.text("address"),
+                row.int("visit_time").and_then(webkit_to_unix_ms),
+                row.int("transition"),
+            ) {
+                let kind = if transition & 255 == 8 {
+                    VisitKind::Incidental
+                } else {
+                    VisitKind::Intentional
+                };
+                history.note_visit_kind(&url, at as i64, kind);
+            }
+            true
+        },
+    )
+}
+
 fn build_history(raw: Vec<u8>, expected: Option<&History>) -> EngineResult<Arc<History>> {
     let entries = decode_history(&String::from_utf8_lossy(&raw))?;
     drop(raw);
@@ -479,6 +507,13 @@ impl AppCoordinator {
                 continue;
             };
             let expected = state.history_of(profile).cloned();
+            let rank_visits = state.settings.command_bar_history
+                && state
+                    .settings
+                    .command_bar_start
+                    .get("source")
+                    .and_then(Value::as_str)
+                    == Some("frequentlyVisited");
             let watch = Services::new(engine.as_ref(), &profile_dir)
                 .history()
                 .watch();
@@ -497,8 +532,24 @@ impl AppCoordinator {
                 }
                 let result = match answer {
                     Ok(raw) => {
-                        load.apply(&me, move |base| build_history(raw, base), expected)
-                            .await
+                        load.apply(
+                            &me,
+                            move |base| {
+                                let mut built = build_history(raw, base)?;
+                                if rank_visits
+                                    && !built.is_empty()
+                                    && let Err(error) =
+                                        load_visit_kinds(Arc::make_mut(&mut built), &profile_dir)
+                                {
+                                    log::debug!(
+                                        "Visit types unavailable for frequent pages: {error}"
+                                    );
+                                }
+                                Ok(built)
+                            },
+                            expected,
+                        )
+                        .await
                     }
                     Err(problem) => Err(problem),
                 };

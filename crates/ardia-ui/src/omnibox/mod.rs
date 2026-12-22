@@ -619,6 +619,8 @@ impl CommandPanel {
         }
         let start = StartRows::of(&after.settings);
         start != StartRows::of(&before.settings)
+            || before.settings.show_bookmarks != after.settings.show_bookmarks
+            || !Arc::ptr_eq(&before.bookmarks, &after.bookmarks)
             || (start.frequent
                 && (!Arc::ptr_eq(&before.history, &after.history)
                     || Self::profile_of(before, window) != Self::profile_of(after, window)))
@@ -2132,6 +2134,36 @@ mod tests {
     }
 
     #[test]
+    fn frequent_start_weights_visits_and_halves_every_thirty_days() {
+        use ardia_state::history::{History, VisitKind};
+        let url = "https://example.test/";
+        let mut page = frequent_entry(url, 3);
+        page.visit_times = vec![1, 2, 3];
+        let mut history = History::from_entries([page.clone()]);
+        history.note_visit_kind(url, 1, VisitKind::Intentional);
+        history.note_visit_kind(url, 2, VisitKind::Incidental);
+        let score = history.frequent_page_score(&page, false, 3);
+        assert!((score - 170.0).abs() < 0.001);
+        assert!((history.frequent_page_score(&page, true, 3) - 220.0).abs() < 0.001);
+        let later = 3 + 30_i64 * 86_400_000;
+        assert!((history.frequent_page_score(&page, false, later) - score / 2.0).abs() < 0.001);
+        history.remove(url);
+        assert!((history.frequent_page_score(&page, false, 3) - 150.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn frequent_start_samples_only_the_latest_ten_visits() {
+        let mut page = frequent_entry("https://example.test/", 20);
+        page.visit_times = vec![1];
+        page.visit_times.extend([3_000_000_000; 10]);
+        let history = ardia_state::history::History::from_entries([page.clone()]);
+        assert_eq!(
+            history.frequent_page_score(&page, false, 3_000_000_000),
+            1000.0
+        );
+    }
+
+    #[test]
     fn frequent_start_keeps_the_best_page_per_host_and_respects_privacy() {
         let (mut state, ids, _, window) = start_world();
         let profile = CommandPanel::profile_of(&state, &window);
@@ -2173,6 +2205,52 @@ mod tests {
         let shown = Arc::make_mut(Arc::make_mut(&mut state.windows).get_mut(&window).unwrap());
         shown.profile_id = ardia_state::ProfileId::incognito(&window, &profile);
         assert!(start_urls(&state, &window).is_empty());
+    }
+
+    #[gpui::test]
+    fn frequent_start_reranks_visible_bookmarks(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::{Browser, setting};
+        use ardia_state::Action;
+
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "newTabOpens", "commandBar");
+        setting(
+            &browser,
+            cx,
+            "commandBarStart",
+            serde_json::json!({"source": "frequentlyVisited"}),
+        );
+        let profile = browser.profile();
+        let saved = "https://saved.test/docs";
+        browser.act(
+            cx,
+            Action::ReplaceHistory {
+                profile: profile.clone(),
+                entries: vec![
+                    frequent_entry("https://first.test/", 4),
+                    frequent_entry(saved, 3),
+                ],
+            },
+        );
+        browser.keys(cx, "cmd-t");
+        let top = |cx: &mut gpui::TestAppContext| {
+            browser.view(cx, |view| {
+                matches!(&view.panel().result.items[0], Suggestion::Page {url, bookmarked: true, ..} if url == saved)
+            })
+        };
+        assert!(!top(cx));
+        browser.act(
+            cx,
+            Action::AddBookmark {
+                profile,
+                parent: None,
+                title: "Saved".into(),
+                url: saved.into(),
+            },
+        );
+        assert!(top(cx));
+        setting(&browser, cx, "showBookmarks", false);
+        assert!(!top(cx));
     }
 
     #[gpui::test]

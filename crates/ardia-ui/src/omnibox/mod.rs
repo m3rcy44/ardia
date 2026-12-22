@@ -1018,12 +1018,18 @@ impl CommandPanel {
         if self.shown_rows_key.as_ref() != Some(&rows.key)
             || !same_rows(&self.result.items, &rows.result.items)
         {
-            let held = (self.has_frequent_rows()
-                && self.shown_rows_key.as_ref() == Some(&rows.key))
-            .then(|| held_key(&self.result.items, self.selected?, &self.typed))
-            .flatten();
-            let selected = held_index(&rows.result.items, held.as_deref())
-                .or_else(|| (!rows.result.items.is_empty()).then_some(0));
+            let selected = if self.has_frequent_rows()
+                && self.shown_rows_key.as_ref() == Some(&rows.key)
+                && let Some(Suggestion::Page { url, .. }) =
+                    self.selected.and_then(|at| self.result.items.get(at))
+            {
+                rows.result.items.iter().position(|row| {
+                    matches!(row, Suggestion::Page { url: next, .. } if start_rows::same_destination(url, next))
+                })
+            } else {
+                None
+            };
+            let selected = selected.or_else(|| (!rows.result.items.is_empty()).then_some(0));
             self.set_selection(selected);
         }
         self.shown_rows_key = Some(rows.key);
@@ -2178,14 +2184,17 @@ mod tests {
         let (mut state, ids, _, window) = start_world();
         let profile = CommandPanel::profile_of(&state, &window);
         let tabs = start_suggestions(&state, &window, 99_000, None);
-        let active = state.shown_page(window.as_str()).unwrap().url.clone();
+        let active = &state.shown_page(window.as_str()).unwrap().url;
+        let alternate = active
+            .strip_suffix('/')
+            .map_or_else(|| format!("{active}/"), str::to_owned);
         state
             .apply(
                 ardia_state::Action::ReplaceHistory {
                     profile: profile.clone(),
                     entries: vec![
                         frequent_entry("https://site.test/a", 3),
-                        frequent_entry(&active, 50),
+                        frequent_entry(&alternate, 50),
                         frequent_entry("https://user:pass@secret.test/", 50),
                         frequent_entry("https://www.site.test/b", 7),
                         frequent_entry("https://one.com", 5),
@@ -2373,6 +2382,99 @@ mod tests {
             },
         );
         assert!(!listed(cx));
+    }
+
+    #[gpui::test]
+    fn frequent_start_keeps_selection_across_switch_to_tab_transitions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::support::{Browser, setting};
+        use ardia_state::Action;
+
+        let browser = Browser::open(cx);
+        let url = "https://frequent.test/";
+        let matching = browser.new_tab(cx, url);
+        browser.new_tab(cx, "https://current.test/");
+        setting(&browser, cx, "newTabOpens", "commandBar");
+        setting(&browser, cx, "commandBarFrequentlyVisited", true);
+        browser.act(
+            cx,
+            Action::ReplaceHistory {
+                profile: browser.profile(),
+                entries: vec![
+                    frequent_entry("https://first.test/", 5),
+                    frequent_entry(url, 4),
+                ],
+            },
+        );
+        browser.keys(cx, "cmd-t down");
+        for (switch, expected) in [
+            (true, Some(&matching)),
+            (false, None),
+            (true, Some(&matching)),
+        ] {
+            setting(&browser, cx, "commandBarSwitchToTab", switch);
+            browser.view(cx, |view| {
+                let panel = view.panel();
+                assert!(matches!(
+                    &panel.result.items[panel.selected_index()],
+                    Suggestion::Page { url: page, tab_id, .. } if page == url && tab_id.as_ref() == expected
+                ));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn frequent_start_enters_the_original_url_after_matching_tab_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::support::{Browser, setting};
+        use ardia_state::Action;
+
+        for change in ["pending", "committed", "closed"] {
+            let browser = Browser::open(cx);
+            let url = "https://frequent.test/";
+            let matching = browser.new_tab(cx, url);
+            browser.new_tab(cx, "https://current.test/");
+            setting(&browser, cx, "newTabOpens", "commandBar");
+            setting(&browser, cx, "commandBarFrequentlyVisited", true);
+            browser.act(
+                cx,
+                Action::ReplaceHistory {
+                    profile: browser.profile(),
+                    entries: vec![frequent_entry(url, 4)],
+                },
+            );
+            browser.keys(cx, "cmd-t");
+            let action = match change {
+                "pending" => Action::Navigate {
+                    tab: matching.clone(),
+                    input: "https://elsewhere.test/".into(),
+                },
+                "committed" => Action::UpdatePage {
+                    tab: matching.clone(),
+                    update: ardia_state::actions::PageUpdate {
+                        url: Some("https://elsewhere.test/".into()),
+                        ..Default::default()
+                    },
+                },
+                _ => Action::CloseTabs {
+                    tabs: vec![matching.clone()],
+                    last_closes_window: false,
+                },
+            };
+            browser.act(cx, action);
+            browser.view(cx, |view| {
+                assert!(matches!(
+                    view.panel().result.items.first(),
+                    Some(Suggestion::Page { url: page, tab_id: Some(tab), .. }) if page == url && *tab == matching
+                ));
+            });
+            browser.keys(cx, "enter");
+            let active = browser.active();
+            assert_ne!(active, matching, "{change}");
+            assert_eq!(browser.state().tab(active.as_str()).unwrap().url, url);
+        }
     }
 
     #[test]

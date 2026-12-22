@@ -6,6 +6,12 @@ use ardia_state::{BrowserState, TabId, WindowId};
 
 const DEFAULT_START_LIMIT: usize = 8;
 
+pub(super) fn same_destination(left: &str, right: &str) -> bool {
+    left == right
+        || (left.len().abs_diff(right.len()) == 1
+            && with_root_slash(left) == with_root_slash(right))
+}
+
 fn frequent_pages<'a>(
     history: &'a History,
     now: i64,
@@ -13,7 +19,12 @@ fn frequent_pages<'a>(
 ) -> Vec<&'a HistoryEntry> {
     let mut best: Vec<(f64, String, &HistoryEntry)> = Vec::new();
     for page in history.entries() {
-        if page.visits < 2 || excluded_urls.contains(&Some(page.url.as_str())) {
+        if page.visits < 2
+            || excluded_urls
+                .iter()
+                .flatten()
+                .any(|url| same_destination(url, &page.url))
+        {
             continue;
         }
         let score = page.frecency(now);
@@ -78,26 +89,23 @@ pub(super) fn start_suggestions(
             let tabs = ardia_state::tab_share::open_tabs_by_use(state, &shown.profile_id, window);
             let items = pages
                 .into_iter()
-                .map(|page| {
-                    let address = with_root_slash(&page.url);
-                    Suggestion::Page {
-                        url: page.url.clone(),
-                        title: page.title.clone(),
-                        favicon: page.favicon.clone(),
-                        tab_id: tabs
-                            .iter()
-                            .filter(|(tab, _)| {
-                                state.settings.command_bar_switch_to_tab
-                                    && Some(&tab.id) != current
-                                    && Some(&tab.id) != origin
-                                    && Some(&tab.id) != active.as_ref()
-                                    && (tab.url == page.url || with_root_slash(&tab.url) == address)
-                            })
-                            .max_by_key(|(_, used)| *used)
-                            .map(|(tab, _)| tab.id.clone()),
-                        bookmarked: false,
-                        visited: true,
-                    }
+                .map(|page| Suggestion::Page {
+                    url: page.url.clone(),
+                    title: page.title.clone(),
+                    favicon: page.favicon.clone(),
+                    tab_id: tabs
+                        .iter()
+                        .filter(|(tab, _)| {
+                            state.settings.command_bar_switch_to_tab
+                                && Some(&tab.id) != current
+                                && Some(&tab.id) != origin
+                                && Some(&tab.id) != active.as_ref()
+                                && same_destination(&tab.url, &page.url)
+                        })
+                        .max_by_key(|(_, used)| *used)
+                        .map(|(tab, _)| tab.id.clone()),
+                    bookmarked: false,
+                    visited: true,
                 })
                 .collect();
             return SuggestionResult {

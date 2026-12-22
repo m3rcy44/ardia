@@ -434,10 +434,28 @@ impl BrowserWindowView {
                 self.dismiss_bar(window, cx);
                 super::organize::run_command(self, &id, window, cx);
             }
-            Outcome::Switch { tab, .. } => {
+            Outcome::Switch {
+                tab,
+                url,
+                disposition,
+            } => {
+                let latest = self.host.store().snapshot();
+                if self.panel.has_frequent_rows()
+                    && !url.is_empty()
+                    && !latest.tab(tab.as_str()).is_some_and(|target| {
+                        target.profile_id == CommandPanel::profile_of(&latest, &self.window_id)
+                            && !target.live.peek
+                            && super::start_rows::same_destination(&target.url, &url)
+                            && target.live.navigation.as_deref().is_none_or(|pending| {
+                                super::start_rows::same_destination(pending, &url)
+                            })
+                    })
+                {
+                    self.go_from_bar(url, disposition, window, cx);
+                    return;
+                }
                 self.dismiss_bar(window, cx);
-                let forward =
-                    crate::switch_tab::window_to_bring_forward(&self.host.store().snapshot(), &tab);
+                let forward = crate::switch_tab::window_to_bring_forward(&latest, &tab);
                 self.dispatch(Action::ActivateTab { tab }, window, cx);
                 crate::switch_tab::bring_forward(self.host.as_ref(), forward);
             }
